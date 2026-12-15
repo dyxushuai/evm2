@@ -11,6 +11,12 @@ pub use evm2_jit_backend::OptimizationLevel;
 pub use evm2_jit_codegen::*;
 
 use evm2_jit_context::EvmCompilerFn;
+
+#[cfg(feature = "forge")]
+use evm2_jit_forge as forge;
+#[cfg(feature = "forge")]
+use evm2_jit_forge::EvmForgeBackend;
+
 #[cfg(feature = "llvm")]
 use evm2_jit_llvm as llvm;
 #[cfg(feature = "llvm")]

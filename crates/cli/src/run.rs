@@ -12,9 +12,9 @@ use evm2::{
 use evm2_cli::evm_bench;
 use evm2_eest::{StateTestPost, StateTestSuite, StateTestUnit};
 use evm2_jit_context::{EvmCompilerFn, can_run_compiled};
-use evm2_jit_llvm::EvmLlvmBackend;
 use evm2_jit_runtime::{
-    EvmCompiler, Linker, OptimizationLevel, eyre, eyre::OptionExt, parse_asm, shared_library_path,
+    Backend, EvmCompiler, Linker, OptimizationLevel, eyre, eyre::OptionExt, parse_asm,
+    shared_library_path,
 };
 use std::{
     borrow::Cow,
@@ -23,6 +23,12 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+
+#[cfg(feature = "forge")]
+use evm2_jit_forge::EvmForgeBackend;
+
+#[cfg(feature = "jit")]
+use evm2_jit_llvm::EvmLlvmBackend;
 
 const BENCH_CALLER: Address = Address::repeat_byte(0x11);
 const BENCH_TARGET: Address = Address::repeat_byte(0xcc);
@@ -78,6 +84,10 @@ pub(crate) struct RunArgs {
     /// Compile only, do not link.
     #[arg(long, requires = "aot")]
     no_link: bool,
+
+    /// Compiler backend to use (`auto`, `llvm`, or `forge`).
+    #[arg(long, value_enum, default_value_t = crate::args::CliBackend::Auto)]
+    backend: crate::args::CliBackend,
 
     #[arg(short = 'o', long)]
     out_dir: Option<PathBuf>,
@@ -169,8 +179,64 @@ impl RunArgs {
             fixture_from_bytecode("custom", bytecode, spec_id, calldata, self.gas_limit)
         };
 
+        match self.backend.resolve_with_env()? {
+            crate::args::CliBackend::Auto => {
+                #[cfg(feature = "jit")]
+                {
+                    self.run_with_backend::<EvmLlvmBackend>(
+                        &bench_name,
+                        &bench_entry,
+                        EvmCompiler::new_llvm,
+                    )
+                }
+                #[cfg(all(not(feature = "jit"), feature = "forge"))]
+                {
+                    self.run_with_backend::<EvmForgeBackend>(
+                        &bench_name,
+                        &bench_entry,
+                        EvmCompiler::new_forge,
+                    )
+                }
+            }
+            crate::args::CliBackend::Llvm => {
+                #[cfg(feature = "jit")]
+                {
+                    self.run_with_backend::<EvmLlvmBackend>(
+                        &bench_name,
+                        &bench_entry,
+                        EvmCompiler::new_llvm,
+                    )
+                }
+                #[cfg(not(feature = "jit"))]
+                {
+                    eyre::bail!("LLVM backend requested, but the `jit` feature is not enabled")
+                }
+            }
+            crate::args::CliBackend::Forge => {
+                #[cfg(feature = "forge")]
+                {
+                    self.run_with_backend::<EvmForgeBackend>(
+                        &bench_name,
+                        &bench_entry,
+                        EvmCompiler::new_forge,
+                    )
+                }
+                #[cfg(not(feature = "forge"))]
+                {
+                    eyre::bail!("Forge backend requested, but the `forge` feature is not enabled")
+                }
+            }
+        }
+    }
+
+    fn run_with_backend<B: Backend>(
+        &self,
+        bench_name: &str,
+        bench_entry: &Bench,
+        make_compiler: fn(bool) -> eyre::Result<EvmCompiler<B>>,
+    ) -> eyre::Result<()> {
         let name = bench_entry.name.as_ref();
-        let default_aot_dir = || std::env::temp_dir().join("evm2-cli").join(&bench_name);
+        let default_aot_dir = || std::env::temp_dir().join("evm2-cli").join(bench_name);
         let mut aot_dir = None;
         let mut pending_jit = None;
         let entry_bytecode = bench_entry.entry_bytecode()?;
@@ -178,7 +244,7 @@ impl RunArgs {
         {
             let compile_spec_id = bench_entry.spec_id;
 
-            let mut compiler = EvmCompiler::new_llvm(self.aot)?;
+            let mut compiler = make_compiler(self.aot)?;
             compiler.set_opt_level(self.opt_level);
             let out_dir = if self.out_dir.is_some() {
                 self.out_dir.clone()
@@ -220,7 +286,7 @@ impl RunArgs {
 
             if self.aot {
                 let out_dir = if let Some(out_dir) = compiler.out_dir() {
-                    out_dir.join(&bench_name)
+                    out_dir.join(bench_name)
                 } else {
                     let dir = default_aot_dir();
                     std::fs::create_dir_all(&dir)?;
@@ -264,18 +330,18 @@ impl RunArgs {
         if let Some(ref load_path) = load_path {
             let lib;
             (prepared, lib) =
-                PreparedBench::load_from_library(&bench_entry, load_path, name, &entry_bytecode)?;
+                PreparedBench::load_from_library(bench_entry, load_path, name, &entry_bytecode)?;
             _compiler = None;
             _lib = Some(lib);
         } else if let Some((mut compiler, functions)) = pending_jit {
             // Keep the entry contract's dump; other fixture contracts would overwrite it.
             compiler.set_dump_to(None);
-            prepared = PreparedBench::load_with_functions(&bench_entry, &mut compiler, functions)?;
+            prepared = PreparedBench::load_with_functions(bench_entry, &mut compiler, functions)?;
             _compiler = Some(compiler);
             _lib = None;
         } else {
             let compiler;
-            (prepared, compiler) = PreparedBench::load(&bench_entry)?;
+            (prepared, compiler) = PreparedBench::load(bench_entry, make_compiler)?;
             _compiler = Some(compiler);
             _lib = None;
         };
@@ -516,18 +582,19 @@ struct PreparedBench {
     assert_success: bool,
 }
 
-type LlvmCompiler = EvmCompiler<EvmLlvmBackend>;
-
 impl PreparedBench {
-    fn load(bench: &Bench) -> eyre::Result<(Self, LlvmCompiler)> {
-        let mut compiler = EvmCompiler::new_llvm(false)?;
+    fn load<B: Backend>(
+        bench: &Bench,
+        make_compiler: fn(bool) -> eyre::Result<EvmCompiler<B>>,
+    ) -> eyre::Result<(Self, EvmCompiler<B>)> {
+        let mut compiler = make_compiler(false)?;
         let prepared = Self::load_with_functions(bench, &mut compiler, B256Map::default())?;
         Ok((prepared, compiler))
     }
 
-    fn load_with_functions(
+    fn load_with_functions<B: Backend>(
         bench: &Bench,
-        compiler: &mut LlvmCompiler,
+        compiler: &mut EvmCompiler<B>,
         mut functions: B256Map<EvmCompilerFn>,
     ) -> eyre::Result<Self> {
         let PreparedBenchParts { name, accounts, block, db, tx } = parse_bench(bench)?;

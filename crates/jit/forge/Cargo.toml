@@ -1,0 +1,30 @@
+[package]
+name = "evm2-jit-forge"
+description = "EVM bytecode compiler Forge backend"
+
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+categories.workspace = true
+keywords.workspace = true
+repository.workspace = true
+exclude.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+evm2-jit-backend.workspace = true
+
+forge.workspace = true
+forge-codegen.workspace = true
+forge-ir.workspace = true
+forge-object.workspace = true
+forge-opt.workspace = true
+
+alloy-primitives = { workspace = true, features = ["std", "map-fxhash"] }
+libc.workspace = true
+object = { version = "0.40", default-features = false, features = ["read_core", "elf", "macho"] }
+tracing.workspace = true

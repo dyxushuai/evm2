@@ -1,6 +1,9 @@
 use evm2::{BaseEvmTypes, Evm};
-#[cfg(feature = "jit")]
-use evm2_jit_runtime::{evm2_evm::JitInterpreterRunner, runtime::JitBackend};
+#[cfg(any(feature = "jit", feature = "forge"))]
+use evm2_jit_runtime::{
+    evm2_evm::JitInterpreterRunner,
+    runtime::{BackendSelection, JitBackend},
+};
 use std::{error::Error, fmt};
 
 /// EEST execution backend.
@@ -10,21 +13,21 @@ pub enum ExecutionMode {
     #[default]
     Interpreter,
     /// Run through the evm2 JIT runtime, falling back to the interpreter for unsupported code.
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", feature = "forge"))]
     Jit,
     /// Run through the evm2 AOT runtime, falling back to the interpreter for unsupported code.
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", feature = "forge"))]
     Aot,
 }
 
-#[cfg(feature = "jit")]
+#[cfg(any(feature = "jit", feature = "forge"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CompiledMode {
     Jit,
     Aot,
 }
 
-#[cfg(feature = "jit")]
+#[cfg(any(feature = "jit", feature = "forge"))]
 impl CompiledMode {
     #[inline]
     pub(crate) const fn execution_mode(self) -> ExecutionMode {
@@ -56,30 +59,33 @@ impl Error for ExecutionResourceError {}
 
 #[derive(Clone, Debug)]
 pub(crate) struct ExecutionResources {
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", feature = "forge"))]
     backend: Option<JitBackend>,
 }
 
 impl ExecutionResources {
-    #[cfg(feature = "jit")]
-    pub(crate) fn new(mode: ExecutionMode) -> Result<Self, ExecutionResourceError> {
+    #[cfg(any(feature = "jit", feature = "forge"))]
+    pub(crate) fn new(
+        mode: ExecutionMode,
+        backend: BackendSelection,
+    ) -> Result<Self, ExecutionResourceError> {
         let backend = match mode {
             ExecutionMode::Interpreter => None,
             ExecutionMode::Jit | ExecutionMode::Aot => {
                 let aot = mode == ExecutionMode::Aot;
-                Some(crate::jit::make_backend(aot).map_err(ExecutionResourceError)?)
+                Some(crate::jit::make_backend(aot, backend).map_err(ExecutionResourceError)?)
             }
         };
         Ok(Self { backend })
     }
 
-    #[cfg(not(feature = "jit"))]
+    #[cfg(not(any(feature = "jit", feature = "forge")))]
     pub(crate) const fn new(mode: ExecutionMode) -> Result<Self, ExecutionResourceError> {
         let _ = mode;
         Ok(Self {})
     }
 
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", feature = "forge"))]
     #[inline]
     pub(crate) fn configure_evm(&self, _evm: &mut Evm<'_, BaseEvmTypes>) {
         if let Some(backend) = &self.backend {
@@ -89,7 +95,7 @@ impl ExecutionResources {
 
     /// Fails if a compilation failed or a frame fell back to the interpreter, since the test
     /// would then pass without exercising compiled code.
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", feature = "forge"))]
     pub(crate) fn check_compilations(&self) -> Result<(), ExecutionResourceError> {
         let Some(backend) = &self.backend else { return Ok(()) };
         let stats = backend.stats();
@@ -103,14 +109,14 @@ impl ExecutionResources {
         )))
     }
 
-    #[cfg(not(feature = "jit"))]
+    #[cfg(not(any(feature = "jit", feature = "forge")))]
     #[inline]
     pub(crate) const fn check_compilations(&self) -> Result<(), ExecutionResourceError> {
         let _ = self;
         Ok(())
     }
 
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", feature = "forge"))]
     pub(crate) fn print_runtime_stats(&self) {
         if let Some(backend) = &self.backend {
             let stats = backend.stats();
@@ -121,7 +127,7 @@ impl ExecutionResources {
         }
     }
 
-    #[cfg(not(feature = "jit"))]
+    #[cfg(not(any(feature = "jit", feature = "forge")))]
     #[inline]
     pub(crate) const fn configure_evm(&self, _evm: &mut Evm<'_, BaseEvmTypes>) {
         let _ = self;

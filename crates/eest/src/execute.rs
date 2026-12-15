@@ -1,4 +1,4 @@
-#[cfg(feature = "jit")]
+#[cfg(any(feature = "jit", feature = "forge"))]
 use crate::compiled::{self, FileSummary};
 use crate::{
     blockchaintest::{BlobFork, BlobScheduleEntry, ChainConfig, ForkSpec, state_stage},
@@ -35,7 +35,7 @@ use evm2::{
     registry::HandlerError,
 };
 use serde_json::json;
-#[cfg(feature = "jit")]
+#[cfg(any(feature = "jit", feature = "forge"))]
 use std::path::PathBuf;
 use std::{collections::BTreeMap, path::Path};
 
@@ -78,6 +78,9 @@ pub struct ExecuteConfig {
     pub dump_state: bool,
     /// Execution backend.
     pub mode: ExecutionMode,
+    /// Compiler backend selection when executing in JIT/AOT mode.
+    #[cfg(any(feature = "jit", feature = "forge"))]
+    pub backend: crate::JitBackendSelection,
     /// Whether to print database method call counts.
     pub db_stats: bool,
 }
@@ -99,14 +102,18 @@ pub(crate) fn execute_test_suite(path: &Path, config: ExecuteConfig) -> Result<(
 }
 
 /// Executes multiple state test JSON files using one shared execution resource set.
-#[cfg(feature = "jit")]
+#[cfg(any(feature = "jit", feature = "forge"))]
 pub(crate) fn execute_test_suites(
     paths: &[PathBuf],
     config: ExecuteConfig,
 ) -> Result<ExecuteSummary, TestError> {
     let error_path = paths.first().map_or_else(|| Path::new("state tests"), PathBuf::as_path);
-    let resources = ExecutionResources::new(config.mode)
-        .map_err(|err| TestError::unknown(error_path, err.into()))?;
+    let resources = ExecutionResources::new(
+        config.mode,
+        #[cfg(any(feature = "jit", feature = "forge"))]
+        config.backend,
+    )
+    .map_err(|err| TestError::unknown(error_path, err.into()))?;
     let summary = compiled::run_files(paths.to_vec(), resources, move |path, resources| {
         let input = fixture_io::read_to_string(&path)
             .map_err(|err| TestError::unknown(path.as_path(), err.into()))?;
@@ -149,8 +156,12 @@ pub fn execute_str_with_filter(
     config: ExecuteConfig,
     test_filter: &NameFilter,
 ) -> Result<ExecuteSummary, TestError> {
-    let resources =
-        ExecutionResources::new(config.mode).map_err(|err| TestError::unknown(path, err.into()))?;
+    let resources = ExecutionResources::new(
+        config.mode,
+        #[cfg(any(feature = "jit", feature = "forge"))]
+        config.backend,
+    )
+    .map_err(|err| TestError::unknown(path, err.into()))?;
     let mut db_stats_counts = DbStatsCounts::default();
     let summary = execute_str_with_resources(
         path,
@@ -647,11 +658,11 @@ mod tests {
     use super::*;
     use evm2::interpreter::op;
 
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", feature = "forge"))]
     const BYTECODE_RET42: &[u8] =
         &[op::PUSH1, 0x42, op::PUSH0, op::MSTORE, op::PUSH1, 0x20, op::PUSH0, op::RETURN];
 
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", feature = "forge"))]
     fn call_value_to(to: Address) -> Bytes {
         let mut code = Vec::with_capacity(33);
         code.extend([op::PUSH0, op::PUSH0, op::PUSH0, op::PUSH0, op::PUSH1, 1, op::PUSH20]);
@@ -660,12 +671,12 @@ mod tests {
         Bytes::from(code)
     }
 
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", feature = "forge"))]
     fn create_value() -> Bytes {
         Bytes::from_static(&[op::PUSH0, op::PUSH0, op::PUSH1, 1, op::CREATE, op::STOP])
     }
 
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", feature = "forge"))]
     fn sstore_restore() -> Bytes {
         Bytes::from_static(&[
             op::PUSH1,
@@ -799,7 +810,7 @@ mod tests {
         assert_eq!(inner.access_list[0].address, second_address);
     }
 
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", feature = "forge"))]
     fn execute_simple_call(mode: ExecutionMode) -> SpecOutcome {
         let caller = Address::repeat_byte(0x11);
         let target = Address::repeat_byte(0x22);
@@ -851,7 +862,7 @@ mod tests {
             env.current_chain_id,
         )
         .unwrap();
-        let resources = ExecutionResources::new(mode).unwrap();
+        let resources = ExecutionResources::new(mode, crate::JitBackendSelection::Auto).unwrap();
         execute_spec(
             SpecId::CANCUN,
             parse_block(&env, Some(&BlobParams::cancun())),
@@ -866,7 +877,7 @@ mod tests {
         .unwrap()
     }
 
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", feature = "forge"))]
     fn execute_amsterdam_target(mode: ExecutionMode, target_code: Bytes) -> SpecOutcome {
         let caller = Address::repeat_byte(0x11);
         let target = Address::repeat_byte(0x22);
@@ -919,7 +930,7 @@ mod tests {
             env.current_chain_id,
         )
         .unwrap();
-        let resources = ExecutionResources::new(mode).unwrap();
+        let resources = ExecutionResources::new(mode, crate::JitBackendSelection::Auto).unwrap();
         execute_spec(
             SpecId::AMSTERDAM,
             parse_block(&env, Some(&BlobParams::bpo2())),
@@ -934,22 +945,22 @@ mod tests {
         .unwrap()
     }
 
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", feature = "forge"))]
     fn execute_amsterdam_value_call_to_empty_coinbase(mode: ExecutionMode) -> SpecOutcome {
         execute_amsterdam_target(mode, call_value_to(Address::repeat_byte(0xcb)))
     }
 
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", feature = "forge"))]
     fn execute_amsterdam_value_create(mode: ExecutionMode) -> SpecOutcome {
         execute_amsterdam_target(mode, create_value())
     }
 
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", feature = "forge"))]
     fn execute_amsterdam_sstore_restore(mode: ExecutionMode) -> SpecOutcome {
         execute_amsterdam_target(mode, sstore_restore())
     }
 
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", feature = "forge"))]
     #[test]
     fn jit_and_aot_modes_match_interpreter_for_simple_call() {
         let interpreter = execute_simple_call(ExecutionMode::Interpreter);
@@ -968,7 +979,7 @@ mod tests {
         assert_eq!(interpreter.output[31], 0x42);
     }
 
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", feature = "forge"))]
     #[test]
     fn jit_and_aot_modes_match_interpreter_for_amsterdam_value_call_to_empty_coinbase() {
         let interpreter =
@@ -988,7 +999,7 @@ mod tests {
         assert_eq!(aot.evm_result, interpreter.evm_result);
     }
 
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", feature = "forge"))]
     #[test]
     fn jit_and_aot_modes_match_interpreter_for_amsterdam_value_create() {
         let interpreter = execute_amsterdam_value_create(ExecutionMode::Interpreter);
@@ -1007,7 +1018,7 @@ mod tests {
         assert_eq!(aot.evm_result, interpreter.evm_result);
     }
 
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", feature = "forge"))]
     #[test]
     fn jit_and_aot_modes_match_interpreter_for_amsterdam_sstore_restore() {
         let interpreter = execute_amsterdam_sstore_restore(ExecutionMode::Interpreter);

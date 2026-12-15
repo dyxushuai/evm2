@@ -113,6 +113,14 @@ impl EvmCompiler<evm2_jit_llvm::EvmLlvmBackend> {
     }
 }
 
+#[cfg(feature = "forge")]
+impl EvmCompiler<evm2_jit_forge::EvmForgeBackend> {
+    /// Creates a new instance of the compiler with the Forge backend.
+    pub fn new_forge(aot: bool) -> Result<Self> {
+        evm2_jit_forge::EvmForgeBackend::new(aot).map(Self::new)
+    }
+}
+
 impl<B: Backend> EvmCompiler<B> {
     /// Creates a new instance of the compiler with the given backend.
     pub fn new(backend: B) -> Self {

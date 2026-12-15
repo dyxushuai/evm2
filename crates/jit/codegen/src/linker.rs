@@ -157,6 +157,43 @@ mod tests {
         assert!(n > 0, "no C compiler found");
     }
 
+    #[cfg(feature = "forge")]
+    #[test]
+    fn basic_forge() {
+        use evm2::SpecId;
+
+        let tmp = tempfile::tempdir().expect("could not create temp dir");
+        let obj = tmp.path().join("out_forge.o");
+        let shared_lib = shared_library_path(tmp.path(), "out_forge");
+
+        let mut compiler = crate::EvmCompiler::new_forge(true).unwrap();
+        if let Err(e) = compiler.translate("link_test_basic", &[][..], SpecId::CANCUN) {
+            panic!("failed to compile: {e}");
+        }
+
+        if let Err(e) = compiler.write_object_to_file(&obj) {
+            panic!("failed to write object: {e}");
+        }
+        assert!(obj.exists());
+
+        let mut linker = Linker::new();
+        let mut n = 0;
+        for driver in ["cc", "gcc", "clang"] {
+            if !command_v(driver) {
+                continue;
+            }
+            n += 1;
+
+            let _ = std::fs::remove_file(&shared_lib);
+            linker.cc = Some(driver.into());
+            if let Err(e) = linker.link(&shared_lib, [&obj]) {
+                panic!("failed to link with {driver}: {e}");
+            }
+            assert!(shared_lib.exists());
+        }
+        assert!(n > 0, "no C compiler found");
+    }
+
     fn command_v(cmd: &str) -> bool {
         let Ok(output) = std::process::Command::new(cmd).arg("--version").output() else {
             return false;

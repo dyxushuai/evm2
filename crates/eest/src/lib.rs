@@ -5,7 +5,7 @@
 mod additional;
 mod binary;
 pub mod blockchaintest;
-#[cfg(feature = "jit")]
+#[cfg(any(feature = "jit", feature = "forge"))]
 mod compiled;
 mod discover;
 mod dump;
@@ -19,7 +19,7 @@ mod fixture_kind;
 mod fixtures;
 mod forks;
 mod harness;
-#[cfg(feature = "jit")]
+#[cfg(any(feature = "jit", feature = "forge"))]
 mod jit;
 mod runner;
 mod state;
@@ -41,6 +41,8 @@ pub use blockchaintest::{
     pre_state as blockchain_test_pre_state, run as run_blockchaintests,
 };
 pub use error::TestError as StateTestError;
+#[cfg(any(feature = "jit", feature = "forge"))]
+pub use evm2_jit_runtime::runtime::BackendSelection as JitBackendSelection;
 pub use execute::{
     ExecuteConfig as StateTestExecuteConfig, ExecuteSummary as StateTestExecuteSummary,
     ExecutionMode as StateTestExecutionMode, execute_str_with_config as execute_state_tests_str,

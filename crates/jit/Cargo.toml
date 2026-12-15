@@ -25,6 +25,7 @@ evm2-jit-backend.workspace = true
 evm2-jit-builtins = { workspace = true, features = ["ir"] }
 evm2-jit-codegen.workspace = true
 evm2-jit-context.workspace = true
+evm2-jit-forge = { workspace = true, optional = true }
 evm2-jit-llvm = { workspace = true, optional = true }
 evm2-jit-runtime.workspace = true
 
@@ -34,4 +35,5 @@ evm2-jit-build.workspace = true
 [features]
 default = ["llvm"]
 llvm = ["dep:evm2-jit-llvm", "evm2-jit-codegen/llvm", "evm2-jit-runtime/llvm"]
+forge = ["dep:evm2-jit-forge", "evm2-jit-codegen/forge", "evm2-jit-runtime/forge"]
 asm-keccak = ["evm2-jit-codegen/asm-keccak", "evm2-jit-runtime/asm-keccak"]

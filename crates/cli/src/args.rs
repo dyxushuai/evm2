@@ -21,7 +21,7 @@ pub(crate) enum Command {
     /// Replay an EEST JSON fixture, or every `.json` fixture under a folder.
     Replay(Replay),
     /// Compile and/or run EVM bytecode.
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", feature = "forge"))]
     Run(crate::run::RunArgs),
 }
 
@@ -54,13 +54,17 @@ pub(crate) struct Replay {
     #[arg(long, value_name = "GLOB")]
     pub(crate) filter_file: Option<String>,
     /// Replay through the evm2 JIT runtime.
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", feature = "forge"))]
     #[arg(long, conflicts_with = "aot")]
     pub(crate) jit: bool,
     /// Replay through the evm2 AOT runtime.
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", feature = "forge"))]
     #[arg(long, conflicts_with = "jit")]
     pub(crate) aot: bool,
+    /// Compiler backend used when replaying with `--jit` or `--aot`.
+    #[cfg(any(feature = "jit", feature = "forge"))]
+    #[arg(long, value_enum, default_value_t = CliBackend::Auto)]
+    pub(crate) backend: CliBackend,
     /// Print database method call counts after execution.
     #[arg(long)]
     pub(crate) db_stats: bool,
@@ -87,6 +91,49 @@ pub(crate) struct List {
     pub(crate) path: PathBuf,
 }
 
+#[cfg(any(feature = "jit", feature = "forge"))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+#[value(rename_all = "lower")]
+pub(crate) enum CliBackend {
+    /// Select the default compiled-in backend (LLVM if enabled, otherwise Forge).
+    #[default]
+    Auto,
+    /// Use the LLVM backend.
+    Llvm,
+    /// Use the Forge backend.
+    Forge,
+}
+
+#[cfg(any(feature = "jit", feature = "forge"))]
+impl CliBackend {
+    pub(crate) const fn into_runtime(self) -> evm2_jit_runtime::runtime::BackendSelection {
+        match self {
+            Self::Auto => evm2_jit_runtime::runtime::BackendSelection::Auto,
+            Self::Llvm => evm2_jit_runtime::runtime::BackendSelection::Llvm,
+            Self::Forge => evm2_jit_runtime::runtime::BackendSelection::Forge,
+        }
+    }
+
+    pub(crate) fn resolve_with_env(self) -> evm2_jit_runtime::eyre::Result<Self> {
+        if self != Self::Auto {
+            return Ok(self);
+        }
+        let Ok(raw) = std::env::var("EVM2_JIT_BACKEND") else {
+            return Ok(self);
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Ok(self);
+        }
+        match trimmed.parse::<evm2_jit_runtime::runtime::BackendSelection>() {
+            Ok(evm2_jit_runtime::runtime::BackendSelection::Auto) => Ok(Self::Auto),
+            Ok(evm2_jit_runtime::runtime::BackendSelection::Llvm) => Ok(Self::Llvm),
+            Ok(evm2_jit_runtime::runtime::BackendSelection::Forge) => Ok(Self::Forge),
+            Err(err) => Err(evm2_jit_runtime::eyre::eyre!("EVM2_JIT_BACKEND: {err}")),
+        }
+    }
+}
+
 fn parse_block_range(value: &str) -> Result<RangeInclusive<u64>, String> {
     let (start, end) = value
         .split_once('-')
@@ -103,11 +150,11 @@ fn parse_block_range(value: &str) -> Result<RangeInclusive<u64>, String> {
 #[cfg(test)]
 mod tests {
     use super::parse_block_range;
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", feature = "forge"))]
     use super::{Args, Command};
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", feature = "forge"))]
     use clap::Parser;
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", feature = "forge"))]
     use std::path::PathBuf;
 
     #[test]
@@ -122,7 +169,7 @@ mod tests {
         assert!(parse_block_range("12-10").unwrap_err().contains("greater"));
     }
 
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", feature = "forge"))]
     #[test]
     fn replay_accepts_jit_mode() {
         let args = Args::try_parse_from(["evm2", "replay", "--jit", "fixture.json"]).unwrap();
@@ -132,7 +179,7 @@ mod tests {
         assert_eq!(replay.path, PathBuf::from("fixture.json"));
     }
 
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", feature = "forge"))]
     #[test]
     fn replay_accepts_aot_mode() {
         let args = Args::try_parse_from(["evm2", "replay", "--aot", "fixture.json"]).unwrap();
@@ -142,7 +189,7 @@ mod tests {
         assert_eq!(replay.path, PathBuf::from("fixture.json"));
     }
 
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", feature = "forge"))]
     #[test]
     fn replay_rejects_jit_and_aot_together() {
         let err =

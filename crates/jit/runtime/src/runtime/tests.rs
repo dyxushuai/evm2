@@ -1,12 +1,12 @@
 //! Tests for the runtime module.
 
 use super::*;
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 use alloy_primitives::B256;
 use alloy_primitives::Bytes;
 use evm2::SpecId;
 use std::sync::Arc;
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 use std::sync::Mutex;
 
 // ---------------------------------------------------------------------------
@@ -20,7 +20,7 @@ const BYTECODE_RET42: &[u8] = &[0x60, 0x42, 0x5f, 0x52, 0x60, 0x20, 0x5f, 0xf3];
 const BYTECODE_ADD: &[u8] = &[0x60, 0x01, 0x60, 0x01, 0x01, 0x5f, 0x52, 0x60, 0x20, 0x5f, 0xf3];
 
 /// Returns a simple bytecode that varies by index (for generating distinct code hashes).
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 fn indexed_bytecode(i: u8) -> Vec<u8> {
     vec![0x60, i, 0x5f, 0x52, 0x60, 0x20, 0x5f, 0xf3]
 }
@@ -70,7 +70,7 @@ impl TestBackend {
     }
 
     /// Creates a backend with `enabled: true`, the given store, and the given tuning overrides.
-    #[cfg(feature = "llvm")]
+    #[cfg(any(feature = "llvm", feature = "forge"))]
     fn with_store(store: Arc<dyn ArtifactStore>, tuning: RuntimeTuning) -> Self {
         Self::new(RuntimeConfig { enabled: true, store: Some(store), tuning, ..Default::default() })
     }
@@ -100,7 +100,7 @@ impl TestBackend {
 
     /// Sends lookups until JIT promotion triggers and the program appears in the resident map.
     /// Returns the compiled program.
-    #[cfg(feature = "llvm")]
+    #[cfg(any(feature = "llvm", feature = "forge"))]
     fn trigger_jit(&self, bytecode: &[u8], spec_id: SpecId) -> Arc<CompiledProgram> {
         for _ in 0..10 {
             let _ = self.backend.lookup(Self::req(bytecode, spec_id));
@@ -109,13 +109,13 @@ impl TestBackend {
     }
 
     /// Like [`trigger_jit`](Self::trigger_jit) but with [`SpecId::CANCUN`].
-    #[cfg(feature = "llvm")]
+    #[cfg(any(feature = "llvm", feature = "forge"))]
     fn trigger_jit_cancun(&self, bytecode: &[u8]) -> Arc<CompiledProgram> {
         self.trigger_jit(bytecode, SpecId::CANCUN)
     }
 
     /// Polls until the given bytecode is compiled and available in the resident map.
-    #[cfg(feature = "llvm")]
+    #[cfg(any(feature = "llvm", feature = "forge"))]
     fn wait_compiled(&self, bytecode: &[u8], spec_id: SpecId) -> Arc<CompiledProgram> {
         poll_until(std::time::Duration::from_secs(30), || {
             match self.backend.lookup(Self::req(bytecode, spec_id)) {
@@ -126,7 +126,7 @@ impl TestBackend {
     }
 
     /// Polls until the resident map reaches the expected entry count.
-    #[cfg(feature = "llvm")]
+    #[cfg(any(feature = "llvm", feature = "forge"))]
     fn wait_resident_count(&self, expected: u64) {
         poll_until(std::time::Duration::from_secs(5), || {
             let n = self.backend.stats().resident_entries;
@@ -256,7 +256,7 @@ impl ArtifactStore for CountingStore {
     }
 }
 
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 #[derive(Clone, Copy, Debug)]
 enum AotFailure {
     Persist,
@@ -266,13 +266,13 @@ enum AotFailure {
     NoStore,
 }
 
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 struct AotFailureStore {
     inner: RuntimeArtifactStore,
     failure: AotFailure,
 }
 
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 impl ArtifactStore for AotFailureStore {
     fn load_all(&self) -> eyre::Result<Vec<(ArtifactKey, StoredArtifact)>> {
         self.inner.load_all()
@@ -311,10 +311,10 @@ impl ArtifactStore for AotFailureStore {
     }
 }
 
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 static STALE_RESULT_GATE: Mutex<Option<(chan::Sender<()>, chan::Receiver<()>)>> = Mutex::new(None);
 
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 fn gated_builtin_address(builtin: evm2_jit_builtins::Builtin) -> usize {
     let gate = STALE_RESULT_GATE.lock().unwrap().take();
     if let Some((entered, release)) = gate {
@@ -424,7 +424,7 @@ fn blocking_pending_job_cap_counts_fallback() {
 }
 
 #[test]
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 fn blocking_sync_compile_timeout_counts_fallback() {
     // The callback runs before the waiting caller is notified, so the caller times out first.
     let tb = TestBackend::new(RuntimeConfig {
@@ -446,7 +446,7 @@ fn blocking_sync_compile_timeout_counts_fallback() {
 }
 
 #[test]
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 fn blocking_mode_compiles_bytecode_over_max_len() {
     let tb = TestBackend::blocking_with_tuning(RuntimeTuning {
         jit_worker_count: 1,
@@ -904,7 +904,7 @@ fn pause_resume_depth_tracking_with_backend_thread() {
 }
 
 #[test]
-#[cfg(all(unix, feature = "llvm"))]
+#[cfg(all(unix, any(feature = "llvm", feature = "forge")))]
 fn blocking_out_of_process_pause_resume_does_not_stop_helper() {
     // The caller waits on compilation in blocking mode, so stopping the helper would hang it.
     let tb = TestBackend::new(RuntimeConfig {
@@ -934,7 +934,7 @@ fn blocking_out_of_process_pause_resume_does_not_stop_helper() {
 // ===========================================================================
 
 #[test]
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 fn blocking_mode() {
     let tb = TestBackend::blocking_with_tuning(RuntimeTuning {
         jit_worker_count: 1,
@@ -971,7 +971,7 @@ fn default_jit_max_bytecode_len_matches_eth_limit() {
 }
 
 #[test]
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 fn jit_hotness_promotion() {
     let tb =
         TestBackend::with_tuning_1w(RuntimeTuning { jit_hot_threshold: 3, ..Default::default() });
@@ -996,7 +996,7 @@ fn jit_hotness_promotion() {
 }
 
 #[test]
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 fn jit_max_bytecode_len_prevents_promotion() {
     let tb = TestBackend::with_tuning_1w(RuntimeTuning {
         jit_hot_threshold: 1,
@@ -1019,7 +1019,7 @@ fn jit_max_bytecode_len_prevents_promotion() {
 }
 
 #[test]
-#[cfg(all(unix, feature = "llvm"))]
+#[cfg(all(unix, any(feature = "llvm", feature = "forge")))]
 fn failed_compile_is_not_retried_until_cleared() {
     let tb = TestBackend::new(RuntimeConfig {
         enabled: true,
@@ -1060,7 +1060,7 @@ fn failed_compile_is_not_retried_until_cleared() {
 }
 
 #[test]
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 fn clear_resident_discards_inflight_jit() {
     for clear in [JitBackend::clear_resident, JitBackend::clear_all] {
         let (entered_tx, entered_rx) = chan::bounded(1);
@@ -1112,7 +1112,7 @@ fn clear_resident_discards_inflight_jit() {
 }
 
 #[test]
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 fn jit_memory_tracks_compilation() {
     let tb =
         TestBackend::with_tuning_1w(RuntimeTuning { jit_hot_threshold: 1, ..Default::default() });
@@ -1127,7 +1127,7 @@ fn jit_memory_tracks_compilation() {
 }
 
 #[test]
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 fn compile_jit_sync_blocks() {
     let tb = TestBackend::default_1w();
 
@@ -1152,7 +1152,7 @@ fn sync_compile_wait_times_out() {
 }
 
 #[test]
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 fn compile_jit_sync_deduplicates() {
     let compiled_count = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let compiled_count2 = compiled_count.clone();
@@ -1198,7 +1198,7 @@ fn compile_jit_sync_deduplicates() {
 // ===========================================================================
 
 #[test]
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 fn multiple_spec_ids() {
     let tb = TestBackend::with_tuning(RuntimeTuning {
         jit_hot_threshold: 1,
@@ -1225,7 +1225,7 @@ fn multiple_spec_ids() {
 // ===========================================================================
 
 #[test]
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 fn idle_eviction() {
     let tb = TestBackend::with_tuning_1w(RuntimeTuning {
         jit_hot_threshold: 1,
@@ -1243,7 +1243,7 @@ fn idle_eviction() {
 }
 
 #[test]
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 fn eviction_frees_jit_memory() {
     let tb = TestBackend::with_tuning_1w(RuntimeTuning {
         jit_hot_threshold: 1,
@@ -1274,7 +1274,7 @@ fn eviction_frees_jit_memory() {
 }
 
 #[test]
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 fn memory_budget_eviction() {
     let tb = TestBackend::with_tuning_1w(RuntimeTuning {
         jit_hot_threshold: 1,
@@ -1295,7 +1295,7 @@ fn memory_budget_eviction() {
 }
 
 #[test]
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 fn memory_budget_evicts_aot_entries() {
     let tb = TestBackend::new(RuntimeConfig {
         enabled: true,
@@ -1324,7 +1324,7 @@ fn memory_budget_evicts_aot_entries() {
 // ===========================================================================
 
 #[test]
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 fn concurrent_lookup_same_key() {
     let tb = TestBackend::with_tuning(RuntimeTuning {
         jit_hot_threshold: 1,
@@ -1364,7 +1364,7 @@ fn concurrent_lookup_same_key() {
 }
 
 #[test]
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 fn single_jit_admission_per_key() {
     let compiled_count = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let compiled_count2 = compiled_count.clone();
@@ -1398,7 +1398,7 @@ fn single_jit_admission_per_key() {
 }
 
 #[test]
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 fn stats_accuracy_concurrent() {
     let tb =
         TestBackend::with_tuning_1w(RuntimeTuning { jit_hot_threshold: 1, ..Default::default() });
@@ -1449,7 +1449,7 @@ fn stats_accuracy_concurrent() {
 // ===========================================================================
 
 #[test]
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 fn clear_during_active_work() {
     let tb =
         TestBackend::with_tuning_1w(RuntimeTuning { jit_hot_threshold: 1, ..Default::default() });
@@ -1470,7 +1470,7 @@ fn clear_during_active_work() {
 }
 
 #[test]
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 fn set_enabled_during_compilation() {
     let tb =
         TestBackend::with_tuning_1w(RuntimeTuning { jit_hot_threshold: 1, ..Default::default() });
@@ -1497,7 +1497,7 @@ fn set_enabled_during_compilation() {
 // ===========================================================================
 
 #[test]
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 fn on_compilation_callback() {
     let events: Arc<Mutex<Vec<CompilationEvent>>> = Arc::new(Mutex::new(Vec::new()));
     let events2 = events.clone();
@@ -1529,7 +1529,7 @@ fn on_compilation_callback() {
 // ===========================================================================
 
 #[test]
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 fn prepare_aot_persist_and_load() {
     let store = Arc::new(RuntimeArtifactStore::new().unwrap());
     let tb = TestBackend::new(RuntimeConfig {
@@ -1553,7 +1553,7 @@ fn prepare_aot_persist_and_load() {
 }
 
 #[test]
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 fn failed_aot_persist_is_not_retried_until_cleared() {
     let mut dispatches = Vec::new();
     for failure in [
@@ -1620,7 +1620,7 @@ fn failed_aot_persist_is_not_retried_until_cleared() {
 }
 
 #[test]
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 fn failed_aot_persist_allows_jit_retry() {
     for failure in
         [AotFailure::Persist, AotFailure::ReloadMissing, AotFailure::ReloadError, AotFailure::Link]
@@ -1654,7 +1654,7 @@ fn failed_aot_persist_allows_jit_retry() {
 }
 
 #[test]
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 fn blocking_aot_mode_compiles_miss_to_aot() {
     let store = Arc::new(RuntimeArtifactStore::new().unwrap());
     let tb = TestBackend::new(RuntimeConfig {
@@ -1672,7 +1672,7 @@ fn blocking_aot_mode_compiles_miss_to_aot() {
 }
 
 #[test]
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 fn prepare_aot_batch_persist_and_load() {
     let store = Arc::new(RuntimeArtifactStore::new().unwrap());
     let tb = TestBackend::new(RuntimeConfig {
@@ -1706,7 +1706,7 @@ fn prepare_aot_batch_persist_and_load() {
 }
 
 #[test]
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 fn aot_artifacts_survive_restart() {
     let store = Arc::new(RuntimeArtifactStore::new().unwrap());
     let code_hash = alloy_primitives::keccak256(BYTECODE_RET42);
@@ -1744,7 +1744,7 @@ fn aot_artifacts_survive_restart() {
 }
 
 #[test]
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 fn preload_aot_seeds_resident() {
     let store = Arc::new(RuntimeArtifactStore::new().unwrap());
     let code_hash = alloy_primitives::keccak256(BYTECODE_RET42);
@@ -1774,7 +1774,7 @@ fn preload_aot_seeds_resident() {
 }
 
 #[test]
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 fn preload_aot_skips_stale_abi_version() {
     let store = Arc::new(RuntimeArtifactStore::new().unwrap());
     let code_hash = alloy_primitives::keccak256(BYTECODE_RET42);
@@ -1813,7 +1813,7 @@ fn preload_aot_skips_stale_abi_version() {
 }
 
 #[test]
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 fn preload_aot_skips_manifest_key_mismatch() {
     let store = Arc::new(RuntimeArtifactStore::new().unwrap());
     let code_hash = alloy_primitives::keccak256(BYTECODE_RET42);
@@ -1880,7 +1880,7 @@ fn compile_config_hash_covers_every_compile_input() {
 /// An artifact compiled under one gas schedule is neither preloaded nor probed by a backend that
 /// runs another, and both artifacts coexist in the shared store.
 #[test]
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 fn artifacts_are_scoped_to_compile_config() {
     let store = Arc::new(RuntimeArtifactStore::new().unwrap());
     let code_hash = alloy_primitives::keccak256(BYTECODE_RET42);
@@ -1919,7 +1919,7 @@ fn artifacts_are_scoped_to_compile_config() {
 /// `prepare_aot()` on a key that is already persisted in the store but not resident
 /// (e.g. after a `clear_resident`) loads from the store without recompiling.
 #[test]
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 fn prepare_aot_already_persisted_not_resident() {
     let store = Arc::new(RuntimeArtifactStore::new().unwrap());
     let code_hash = alloy_primitives::keccak256(BYTECODE_RET42);
@@ -1967,7 +1967,7 @@ fn prepare_aot_already_persisted_not_resident() {
 
 /// AOT preparation persists JIT-resident code and allows reloading without recompilation.
 #[test]
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 fn prepare_aot_persists_jit_resident() {
     let store = Arc::new(RuntimeArtifactStore::new().unwrap());
     let code_hash = alloy_primitives::keccak256(BYTECODE_RET42);
@@ -2016,7 +2016,7 @@ fn prepare_aot_persists_jit_resident() {
 
 /// Failure to reload the AOT artifact leaves the original JIT program available.
 #[test]
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 fn prepare_aot_preserves_jit_resident_on_failure() {
     let tb = TestBackend::new(RuntimeConfig {
         enabled: true,
@@ -2048,7 +2048,7 @@ fn prepare_aot_preserves_jit_resident_on_failure() {
 // ===========================================================================
 
 #[test]
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 fn cold_entries_are_evicted() {
     let tb = TestBackend::with_tuning_1w(RuntimeTuning {
         jit_hot_threshold: 2,
@@ -2082,7 +2082,7 @@ fn cold_entries_are_evicted() {
 /// the worker recreates its LLVM context after every single compilation.
 /// All contracts must still compile successfully.
 #[test]
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 fn compiler_recycle_every_compilation() {
     let n = 5u8;
     let tb = TestBackend::with_tuning_1w(RuntimeTuning {
@@ -2161,4 +2161,81 @@ fn eligible_lookup_builds_key_once() {
         assert_eq!(key_calls, 1);
         assert_eq!(tb.stats().interpreter_fallbacks, 0);
     }
+}
+
+#[test]
+#[cfg(feature = "forge")]
+fn forge_blocking_jit_and_aot_roundtrip() {
+    let store = Arc::new(RuntimeArtifactStore::new().unwrap());
+    let code_hash = alloy_primitives::keccak256(BYTECODE_RET42);
+
+    // Blocking JIT with Forge.
+    let jit_tb = TestBackend::new(RuntimeConfig {
+        enabled: true,
+        blocking: true,
+        backend: BackendSelection::Forge,
+        ..Default::default()
+    });
+    let decision = jit_tb.lookup(TestBackend::req_cancun(BYTECODE_RET42));
+    assert!(matches!(&decision, LookupDecision::Compiled(p) if p.kind == ProgramKind::Jit));
+    assert!(jit_tb.stats().jit_total_bytes() > 0);
+    drop(decision);
+    drop(jit_tb);
+
+    // Prepare AOT artifact with Forge, then preload into a fresh Forge backend.
+    {
+        let tb = TestBackend::new(RuntimeConfig {
+            enabled: true,
+            backend: BackendSelection::Forge,
+            store: Some(store.clone()),
+            tuning: RuntimeTuning { jit_worker_count: 1, ..Default::default() },
+            ..Default::default()
+        });
+        tb.prepare_aot_sync(AotRequest {
+            code_hash,
+            code: Bytes::from_static(BYTECODE_RET42),
+            spec_id: SpecId::CANCUN,
+        })
+        .unwrap();
+    }
+
+    let entries = store.load_all().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].0.backend, BackendSelection::Forge);
+
+    let reloaded = TestBackend::new(RuntimeConfig {
+        enabled: true,
+        backend: BackendSelection::Forge,
+        store: Some(store),
+        tuning: RuntimeTuning { jit_worker_count: 1, ..Default::default() },
+        ..Default::default()
+    });
+    let decision = reloaded.lookup(TestBackend::req_cancun(BYTECODE_RET42));
+    assert!(matches!(&decision, LookupDecision::Compiled(p) if p.kind == ProgramKind::Aot));
+}
+
+#[test]
+#[cfg(all(feature = "llvm", feature = "forge"))]
+fn llvm_and_forge_aot_keys_do_not_collide() {
+    let store = Arc::new(RuntimeArtifactStore::new().unwrap());
+    let code_hash = alloy_primitives::keccak256(BYTECODE_RET42);
+
+    for backend in [BackendSelection::Llvm, BackendSelection::Forge] {
+        let tb = TestBackend::new(RuntimeConfig {
+            enabled: true,
+            backend,
+            store: Some(store.clone()),
+            tuning: RuntimeTuning { jit_worker_count: 1, ..Default::default() },
+            ..Default::default()
+        });
+        tb.prepare_aot_sync(AotRequest {
+            code_hash,
+            code: Bytes::from_static(BYTECODE_RET42),
+            spec_id: SpecId::CANCUN,
+        })
+        .unwrap();
+    }
+
+    let entries = store.load_all().unwrap();
+    assert_eq!(entries.len(), 2);
 }

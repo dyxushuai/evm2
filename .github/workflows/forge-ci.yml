@@ -1,0 +1,128 @@
+name: Forge JIT CI
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: ["main", "feat/**", "fix/**", "perf/**", "ci/**"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTC_WRAPPER: sccache
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            rust:
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'crates/**'
+              - '.github/workflows/forge-ci.yml'
+
+  lint-and-docs:
+    needs: changes
+    if: ${{ needs.changes.outputs.rust == 'true' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rustfmt
+      - name: Check formatting
+        run: cargo +nightly fmt --all --check
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: rui314/setup-mold@v1
+      - uses: mozilla-actions/sccache-action@v0.0.11
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          cache-bin: false
+      - name: Clippy (Forge feature set)
+        run: >
+          cargo clippy
+          -p evm2-jit -p evm2-jit-forge -p evm2-jit-codegen
+          -p evm2-jit-runtime -p evm2-eest -p evm2-cli
+          --no-default-features --features forge --all-targets
+          -- -D warnings
+      - name: Docs (Forge)
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: >
+          cargo doc -p evm2-jit -p evm2-jit-forge
+          --no-default-features --features forge
+          --no-deps --document-private-items
+
+  forge-test:
+    name: forge ${{ matrix.name }}
+    needs: changes
+    if: ${{ needs.changes.outputs.rust == 'true' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            runner: ubuntu-latest
+            os: linux
+          - name: linux-arm64
+            runner: ubuntu-24.04-arm
+            os: linux
+          - name: macos-arm64
+            runner: macos-latest
+            os: macos
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install lld (Linux)
+        if: matrix.os == 'linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends lld
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: rui314/setup-mold@v1
+        if: matrix.os == 'linux'
+      - uses: mozilla-actions/sccache-action@v0.0.11
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          cache-bin: false
+      - uses: taiki-e/install-action@nextest
+      - name: Test evm2-jit-forge (unit + native property tests)
+        run: cargo nextest run -p evm2-jit-forge --no-fail-fast
+      - name: Test evm2-jit-codegen (2,707 EVM opcode tests on Forge)
+        run: cargo nextest run -p evm2-jit-codegen --no-default-features --features forge --lib --no-fail-fast
+      - name: Test evm2-jit-runtime (Forge)
+        run: cargo nextest run -p evm2-jit-runtime --no-default-features --features forge --lib --no-fail-fast
+      - name: Test OutOfProcess Forge memory & VMA release (Linux)
+        if: matrix.os == 'linux'
+        run: cargo test -p evm2-jit-runtime --no-default-features --features forge --test out_of_process_forge_memory
+      - name: Test evm2-eest unit tests (Forge)
+        run: cargo nextest run -p evm2-eest --no-default-features --features forge --lib --ignore-default-filter --no-fail-fast
+
+  forge-ci-green:
+    name: forge ci green
+    if: always()
+    needs: [changes, lint-and-docs, forge-test]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: re-actors/alls-green@v1.3.0
+        with:
+          jobs: ${{ toJSON(needs) }}
+          allowed-skips: lint-and-docs, forge-test

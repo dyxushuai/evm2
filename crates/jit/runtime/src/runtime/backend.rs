@@ -5,8 +5,8 @@ use crate::{
         api::{CompiledProgram, ProgramKind},
         config::{CompilationEvent, CompilationKind, RuntimeConfig, RuntimeTuning},
         storage::{
-            ArtifactKey, ArtifactManifest, ArtifactStore, RuntimeCacheKey, StoredArtifact,
-            compile_config_hash,
+            ArtifactKey, ArtifactManifest, ArtifactStore, BackendSelection, RuntimeCacheKey,
+            StoredArtifact, compile_config_hash,
         },
         worker::{
             AotSuccess, CompileJob, JitCodeBacking, JitObjectSuccess, SyncNotifier, WorkerPool,
@@ -22,8 +22,6 @@ use crossbeam_channel as chan;
 use crossbeam_queue::ArrayQueue;
 use dashmap::DashMap;
 use quanta::Instant;
-#[cfg(feature = "llvm")]
-use std::ffi::CString;
 use std::{
     fs, mem,
     ops::ControlFlow,
@@ -32,8 +30,11 @@ use std::{
 };
 
 #[cfg(feature = "llvm")]
-use crate::llvm::jit_memory_usage;
-#[cfg(feature = "llvm")]
+use std::ffi::CString;
+
+#[cfg(any(feature = "llvm", feature = "forge"))]
+use crate::runtime::storage::ResolvedBackend;
+#[cfg(any(feature = "llvm", feature = "forge"))]
 use evm2_jit_context::RawEvmCompilerFn;
 
 /// The resident map type: code_hash+spec_id → compiled program.
@@ -59,32 +60,55 @@ struct ResidentMeta {
     last_hit_at: Instant,
 }
 
-/// Returns the total bytes of JIT-allocated memory via the memory plugin.
-fn jit_total_bytes() -> usize {
+/// Returns `(code_bytes, data_bytes)` allocated across active JIT engines.
+pub(crate) fn jit_memory_totals() -> (u64, u64) {
+    #[cfg_attr(not(any(feature = "llvm", feature = "forge")), allow(unused_mut))]
+    let mut code_bytes = 0u64;
+    #[cfg_attr(not(any(feature = "llvm", feature = "forge")), allow(unused_mut))]
+    let mut data_bytes = 0u64;
+
     #[cfg(feature = "llvm")]
-    {
-        jit_memory_usage().map(|u| u.total_bytes()).unwrap_or(0)
+    if let Some(usage) = crate::llvm::jit_memory_usage() {
+        code_bytes = code_bytes.saturating_add(usage.code_bytes as u64);
+        data_bytes = data_bytes.saturating_add(usage.data_bytes as u64);
     }
-    #[cfg(not(feature = "llvm"))]
+
+    #[cfg(feature = "forge")]
     {
-        0
+        let usage = crate::forge::jit_memory_usage();
+        code_bytes = code_bytes.saturating_add(usage.code_bytes as u64);
+        data_bytes = data_bytes.saturating_add(usage.data_bytes as u64);
     }
+
+    (code_bytes, data_bytes)
 }
 
-#[cfg(feature = "llvm")]
+/// Returns the total bytes of JIT-allocated memory across active JIT engines.
+fn jit_total_bytes() -> usize {
+    let (code_bytes, data_bytes) = jit_memory_totals();
+    code_bytes.saturating_add(data_bytes) as usize
+}
+
 pub(crate) struct JitObjectLinker {
-    backend: Option<crate::EvmLlvmBackend>,
+    backend: BackendSelection,
+    #[cfg(feature = "llvm")]
+    llvm_backend: Option<crate::EvmLlvmBackend>,
     /// Resolves the builtins of a custom host, which the helper leaves as symbols.
+    #[cfg_attr(not(any(feature = "llvm", feature = "forge")), allow(dead_code))]
     resolver: Option<fn(evm2_jit_builtins::Builtin) -> usize>,
 }
 
-#[cfg(not(feature = "llvm"))]
-pub(crate) struct JitObjectLinker;
-
-#[cfg(feature = "llvm")]
 impl JitObjectLinker {
-    pub(crate) const fn new(resolver: Option<fn(evm2_jit_builtins::Builtin) -> usize>) -> Self {
-        Self { backend: None, resolver }
+    pub(crate) const fn new(
+        backend: BackendSelection,
+        resolver: Option<fn(evm2_jit_builtins::Builtin) -> usize>,
+    ) -> Self {
+        Self {
+            backend,
+            #[cfg(feature = "llvm")]
+            llvm_backend: None,
+            resolver,
+        }
     }
 
     fn link(
@@ -93,50 +117,64 @@ impl JitObjectLinker {
         object: &[u8],
         builtin_symbols: &[String],
     ) -> eyre::Result<(EvmCompilerFn, Arc<JitCodeBacking>)> {
-        let backend = match &mut self.backend {
-            Some(backend) => backend,
-            None => self.backend.insert(crate::EvmLlvmBackend::new(false)?),
-        };
+        let resolved_backend = self.backend.resolve()?;
 
-        let symbol_name = CString::new(symbol_name)?;
-        let builtin_symbols = builtin_symbols
-            .iter()
-            .map(|name| {
-                // The helper suffixed the symbols with the resolver's address.
-                let plain = self
-                    .resolver
-                    .and_then(|resolve| name.strip_suffix(&format!("_{:x}", resolve as usize)))
-                    .unwrap_or(name);
-                let builtin = evm2_jit_builtins::Builtin::parse(plain)
-                    .ok_or_else(|| eyre::eyre!("unknown builtin symbol: {name}"))?;
-                let addr = self.resolver.map_or_else(
-                    || builtin.addr::<evm2::BaseEvmTypes>(),
-                    |resolve| resolve(builtin),
-                );
-                Ok((CString::new(name.as_str())?, addr))
-            })
-            .collect::<eyre::Result<Vec<_>>>()?;
-        let (addr, tracker, jd_guard) =
-            backend.link_jit_object_in_fresh_dylib(&symbol_name, object, &builtin_symbols)?;
-        let func =
-            EvmCompilerFn::new(unsafe { std::mem::transmute::<usize, RawEvmCompilerFn>(addr) });
-        Ok((func, Arc::new(JitCodeBacking::new(tracker, jd_guard))))
-    }
-}
+        #[cfg(not(any(feature = "llvm", feature = "forge")))]
+        {
+            let _ = (symbol_name, object, builtin_symbols);
+            match resolved_backend {}
+        }
 
-#[cfg(not(feature = "llvm"))]
-impl JitObjectLinker {
-    pub(crate) const fn new(_resolver: Option<fn(evm2_jit_builtins::Builtin) -> usize>) -> Self {
-        Self
-    }
+        #[cfg(any(feature = "llvm", feature = "forge"))]
+        {
+            let resolved_symbols = builtin_symbols
+                .iter()
+                .map(|name| {
+                    // The helper suffixed the symbols with the resolver's address.
+                    let plain = self
+                        .resolver
+                        .and_then(|resolve| name.strip_suffix(&format!("_{:x}", resolve as usize)))
+                        .unwrap_or(name);
+                    let builtin = evm2_jit_builtins::Builtin::parse(plain)
+                        .ok_or_else(|| eyre::eyre!("unknown builtin symbol: {name}"))?;
+                    let addr = self.resolver.map_or_else(
+                        || builtin.addr::<evm2::BaseEvmTypes>(),
+                        |resolve| resolve(builtin),
+                    );
+                    Ok((name.as_str(), addr))
+                })
+                .collect::<eyre::Result<Vec<_>>>()?;
 
-    fn link(
-        &mut self,
-        _symbol_name: &str,
-        _object: &[u8],
-        _builtin_symbols: &[String],
-    ) -> eyre::Result<(EvmCompilerFn, Arc<JitCodeBacking>)> {
-        eyre::bail!("LLVM backend not available");
+            match resolved_backend {
+                #[cfg(feature = "llvm")]
+                ResolvedBackend::Llvm => {
+                    let backend = match &mut self.llvm_backend {
+                        Some(backend) => backend,
+                        None => self.llvm_backend.insert(crate::EvmLlvmBackend::new(false)?),
+                    };
+                    let symbol_name = CString::new(symbol_name)?;
+                    let c_symbols = resolved_symbols
+                        .into_iter()
+                        .map(|(name, addr)| Ok((CString::new(name)?, addr)))
+                        .collect::<eyre::Result<Vec<_>>>()?;
+                    let (addr, tracker, jd_guard) =
+                        backend.link_jit_object_in_fresh_dylib(&symbol_name, object, &c_symbols)?;
+                    let func = EvmCompilerFn::new(unsafe {
+                        std::mem::transmute::<usize, RawEvmCompilerFn>(addr)
+                    });
+                    Ok((func, Arc::new(JitCodeBacking::llvm(tracker, jd_guard))))
+                }
+                #[cfg(feature = "forge")]
+                ResolvedBackend::Forge => {
+                    let (addr, module) =
+                        crate::forge::link_jit_object(symbol_name, object, &resolved_symbols)?;
+                    let func = EvmCompilerFn::new(unsafe {
+                        std::mem::transmute::<usize, RawEvmCompilerFn>(addr)
+                    });
+                    Ok((func, Arc::new(JitCodeBacking::forge(module))))
+                }
+            }
+        }
     }
 }
 
@@ -267,6 +305,8 @@ struct BackendState {
     tuning: RuntimeTuning,
     /// Digest of the compile-time configuration, see [`compile_config_hash`].
     config_hash: B256,
+    /// Compiler backend selected for artifacts persisted by this runtime.
+    backend: BackendSelection,
     /// Whether observed misses compile AOT artifacts instead of JIT code.
     aot: bool,
     /// Number of keys currently in Working phase.
@@ -949,7 +989,7 @@ impl BackendState {
     }
     /// Returns the full key under which this backend persists and probes AOT artifacts.
     const fn artifact_key(&self, key: RuntimeCacheKey) -> ArtifactKey {
-        ArtifactKey::llvm(key, self.tuning.aot_opt_level, self.config_hash)
+        ArtifactKey::new(key, self.backend, self.tuning.aot_opt_level, self.config_hash)
     }
 }
 
@@ -967,6 +1007,7 @@ pub(crate) fn run(
 
     let sweep_interval = config.tuning.eviction_sweep_interval;
     let event_drain_interval = config.tuning.event_drain_interval;
+    let backend = config.backend.effective_artifact_backend();
     let config_hash = compile_config_hash(&config);
 
     // Seed resident metadata from startup-preloaded AOT entries.
@@ -976,6 +1017,7 @@ pub(crate) fn run(
         preload_meta.insert(*entry.key(), ResidentMeta { last_hit_at: now });
     }
 
+    let jit_object_linker = JitObjectLinker::new(config.backend, config.host.resolver);
     let mut state = BackendState {
         inner,
         resident_meta: preload_meta,
@@ -983,11 +1025,12 @@ pub(crate) fn run(
         cold_head: None,
         cold_tail: None,
         workers,
-        jit_object_linker: JitObjectLinker::new(config.host.resolver),
+        jit_object_linker,
         result_rx,
         store: config.store,
         tuning: config.tuning,
         config_hash,
+        backend,
         aot: config.aot,
         pending_jobs: 0,
         generation: 0,
@@ -1058,9 +1101,10 @@ mod notifier_tests {
             cold_head: None,
             cold_tail: None,
             workers,
-            jit_object_linker: JitObjectLinker::new(config.host.resolver),
+            jit_object_linker: JitObjectLinker::new(config.backend, config.host.resolver),
             result_rx,
             config_hash: compile_config_hash(&config),
+            backend: config.backend.effective_artifact_backend(),
             store: config.store,
             tuning: config.tuning,
             aot: false,
@@ -1561,11 +1605,11 @@ mod notifier_tests {
     }
 }
 
-#[cfg(all(test, feature = "llvm"))]
+#[cfg(all(test, any(feature = "llvm", feature = "forge")))]
 mod tests {
     use super::*;
     use crate::runtime::worker::{
-        CompileJob, WorkerSuccess, compile_jit_object_artifact, create_compiler,
+        CompileJob, WorkerSuccess, compile_jit_object_artifact, create_active_compiler,
     };
     use evm2::SpecId;
 
@@ -1574,7 +1618,7 @@ mod tests {
 
     fn compile_jit_object(symbol_name: &str) -> JitObjectSuccess {
         let config = RuntimeConfig::default();
-        let mut compiler = create_compiler(&config, true).unwrap();
+        let mut compiler = create_active_compiler(&config, true).unwrap();
         let job = CompileJob {
             kind: CompilationKind::Jit,
             key: RuntimeCacheKey { code_hash: keccak256(BYTECODE_RET42), spec_id: SpecId::CANCUN },
@@ -1595,7 +1639,7 @@ mod tests {
     fn jit_object_linker_relinks_live_symbol_name() {
         let success = compile_jit_object("jit_duplicate_symbol");
 
-        let mut linker = JitObjectLinker::new(None);
+        let mut linker = JitObjectLinker::new(BackendSelection::Auto, None);
         let link = |linker: &mut JitObjectLinker| {
             linker.link(&success.symbol_name, &success.object_bytes, &success.builtin_symbols)
         };

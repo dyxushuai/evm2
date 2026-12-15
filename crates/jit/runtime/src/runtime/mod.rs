@@ -48,7 +48,7 @@ pub use storage::{
     RuntimeCacheKey, StoredArtifact,
 };
 
-#[cfg(all(feature = "llvm", unix))]
+#[cfg(all(any(feature = "llvm", feature = "forge"), unix))]
 mod out_of_process;
 
 mod worker;
@@ -59,14 +59,14 @@ mod worker;
 /// the caller should exit immediately. Normal application startup should
 /// continue on [`ControlFlow::Continue`].
 pub fn maybe_run_jit_helper() -> eyre::Result<ControlFlow<()>> {
-    #[cfg(all(feature = "llvm", unix))]
+    #[cfg(all(any(feature = "llvm", feature = "forge"), unix))]
     {
         out_of_process::maybe_run_jit_helper()
     }
-    #[cfg(not(all(feature = "llvm", unix)))]
+    #[cfg(not(all(any(feature = "llvm", feature = "forge"), unix)))]
     {
         if std::env::var_os("EVM2_JIT_HELPER").is_some() {
-            eyre::bail!("out-of-process JIT helper is only available on Unix with LLVM");
+            eyre::bail!("out-of-process JIT helper requires Unix and an enabled JIT backend");
         }
         Ok(ControlFlow::Continue(()))
     }
@@ -661,6 +661,11 @@ impl JitBackend {
             "spawning backend thread",
         );
 
+        if let Err(e) = config.backend.validate_explicit() {
+            *guard = Some(LazySpawnState { rx, config });
+            return Err(e);
+        }
+
         // Preload AOT artifacts into the already-allocated resident map.
         match Self::preload_aot(&config) {
             Ok(entries) => {
@@ -718,10 +723,15 @@ impl JitBackend {
         let _enter = span.enter();
 
         let artifacts = store.load_all()?;
+        if artifacts.is_empty() {
+            info!(count = 0, "loading AOT artifacts");
+            return Ok(Vec::new());
+        }
         info!(count = artifacts.len(), "loading AOT artifacts");
 
+        let backend = config.backend.effective_artifact_backend();
         let config_hash = storage::compile_config_hash(config);
-        let mut linker = JitObjectLinker::new(config.host.resolver);
+        let mut linker = JitObjectLinker::new(config.backend, config.host.resolver);
         let mut out: Vec<(RuntimeCacheKey, Arc<CompiledProgram>)> =
             Vec::with_capacity(artifacts.len());
         let mut loaded = 0u64;
@@ -730,7 +740,7 @@ impl JitBackend {
 
         for (artifact_key, stored) in artifacts {
             let key = artifact_key.runtime;
-            let expected = ArtifactKey::llvm(key, config.tuning.aot_opt_level, config_hash);
+            let expected = ArtifactKey::new(key, backend, config.tuning.aot_opt_level, config_hash);
             if artifact_key != expected || stored.manifest.artifact_key != artifact_key {
                 debug!(
                     ?artifact_key,

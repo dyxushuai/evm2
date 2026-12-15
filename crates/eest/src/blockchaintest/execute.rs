@@ -9,7 +9,7 @@ use super::{
         BlockchainTestCase, ForkSpec, Transaction, Withdrawal,
     },
 };
-#[cfg(feature = "jit")]
+#[cfg(any(feature = "jit", feature = "forge"))]
 use crate::compiled::{self, FileSummary};
 use crate::{
     dump,
@@ -51,7 +51,7 @@ use evm2::{
         InMemoryDB, WITHDRAWAL_REQUEST_ADDRESS,
     },
 };
-#[cfg(feature = "jit")]
+#[cfg(any(feature = "jit", feature = "forge"))]
 use std::path::PathBuf;
 use std::{
     borrow::Cow,
@@ -96,6 +96,9 @@ pub struct ExecuteConfig {
     pub dump_state: bool,
     /// Execution backend.
     pub mode: ExecutionMode,
+    /// Compiler backend selection when executing in JIT/AOT mode.
+    #[cfg(any(feature = "jit", feature = "forge"))]
+    pub backend: crate::JitBackendSelection,
     /// Whether to print database method call counts.
     pub db_stats: bool,
 }
@@ -110,6 +113,8 @@ impl Default for ExecuteConfig {
             print_json_outcome: false,
             dump_state: false,
             mode: ExecutionMode::Interpreter,
+            #[cfg(any(feature = "jit", feature = "forge"))]
+            backend: crate::JitBackendSelection::Auto,
             db_stats: false,
         }
     }
@@ -137,14 +142,18 @@ pub(crate) fn execute_test_suite(
 }
 
 /// Executes multiple blockchain test JSON files using one shared execution resource set.
-#[cfg(feature = "jit")]
+#[cfg(any(feature = "jit", feature = "forge"))]
 pub(crate) fn execute_test_suites(
     paths: &[PathBuf],
     config: ExecuteConfig,
 ) -> Result<ExecuteSummary, TestError> {
     let error_path = paths.first().map_or_else(|| Path::new("blockchain tests"), PathBuf::as_path);
-    let resources = ExecutionResources::new(config.mode)
-        .map_err(|err| TestError::unknown(error_path, err.into()))?;
+    let resources = ExecutionResources::new(
+        config.mode,
+        #[cfg(any(feature = "jit", feature = "forge"))]
+        config.backend,
+    )
+    .map_err(|err| TestError::unknown(error_path, err.into()))?;
     let summary = compiled::run_files(paths.to_vec(), resources, move |path, resources| {
         let suite = fixture_io::read_blockchain(&path)
             .map_err(|err| TestError::unknown(path.as_path(), err.into()))?;
@@ -189,8 +198,12 @@ pub fn execute_suite(
     test_filter: &NameFilter,
     hook: &mut dyn Hook,
 ) -> Result<ExecuteSummary, TestError> {
-    let resources =
-        ExecutionResources::new(config.mode).map_err(|err| TestError::unknown(path, err.into()))?;
+    let resources = ExecutionResources::new(
+        config.mode,
+        #[cfg(any(feature = "jit", feature = "forge"))]
+        config.backend,
+    )
+    .map_err(|err| TestError::unknown(path, err.into()))?;
     execute_suite_with_resources(path, suite, config, test_filter, hook, &resources)
 }
 
@@ -238,8 +251,12 @@ pub fn execute_case_on(
     config: ExecuteConfig,
     hook: &mut dyn Hook,
 ) -> Result<Option<B256>, TestError> {
-    let resources =
-        ExecutionResources::new(config.mode).map_err(|err| TestError::unknown(path, err.into()))?;
+    let resources = ExecutionResources::new(
+        config.mode,
+        #[cfg(any(feature = "jit", feature = "forge"))]
+        config.backend,
+    )
+    .map_err(|err| TestError::unknown(path, err.into()))?;
     execute_case(path, name, test_case, database, config, hook, &resources)
 }
 
@@ -1601,16 +1618,16 @@ mod tests {
     use alloy_eips::eip7840::BLOB_BASE_COST;
     use std::collections::BTreeMap;
 
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", feature = "forge"))]
     use crate::tx::recover_address;
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", feature = "forge"))]
     use alloy_consensus::{SignableTransaction, TxLegacy, crypto::secp256k1};
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", feature = "forge"))]
     use alloy_primitives::{TxKind, to_eip155_v};
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", feature = "forge"))]
     use evm2::interpreter::op;
 
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", feature = "forge"))]
     const BYTECODE_STORE42: &[u8] = &[op::PUSH1, 0x42, op::PUSH0, op::SSTORE, op::STOP];
 
     fn cancun_config() -> ChainConfig {
@@ -2148,7 +2165,7 @@ mod tests {
         ));
     }
 
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", feature = "forge"))]
     fn execute_simple_storage_block(mode: ExecutionMode) -> ExecuteSummary {
         let secret = B256::with_last_byte(1);
         let caller = recover_address(secret.as_slice()).unwrap();
@@ -2275,7 +2292,7 @@ mod tests {
         .unwrap()
     }
 
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", feature = "forge"))]
     #[test]
     fn jit_and_aot_modes_match_interpreter_for_simple_block() {
         let interpreter = execute_simple_storage_block(ExecutionMode::Interpreter);

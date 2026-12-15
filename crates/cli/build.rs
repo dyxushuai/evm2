@@ -1,9 +1,9 @@
 #![allow(missing_docs)]
 
-#[cfg(feature = "jit")]
+#[cfg(any(feature = "jit", feature = "forge"))]
 fn main() {
     evm2_jit_build::emit();
 }
 
-#[cfg(not(feature = "jit"))]
+#[cfg(not(any(feature = "jit", feature = "forge")))]
 fn main() {}

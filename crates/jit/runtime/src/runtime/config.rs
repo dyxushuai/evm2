@@ -1,6 +1,9 @@
 //! Runtime configuration.
 
-use crate::{CompileTimings, eyre, runtime::storage::ArtifactStore};
+use crate::{
+    CompileTimings, eyre,
+    runtime::storage::{ArtifactStore, BackendSelection},
+};
 use alloy_primitives::B256;
 use evm2::{
     BaseEvmTypes, EvmTypesHost, ExecutionConfig, OpcodeConfig, OpcodeView, SpecId,
@@ -11,6 +14,7 @@ use evm2_jit_codegen::HostLayout;
 use std::{any::TypeId, path::PathBuf, str::FromStr, sync::Arc, time::Duration};
 
 const JIT_MODE_ENV: &str = "EVM2_JIT_MODE";
+const JIT_BACKEND_ENV: &str = "EVM2_JIT_BACKEND";
 const JIT_HELPER_PATH_ENV: &str = "EVM2_JIT_HELPER_PATH";
 const JIT_HELPER_MEMORY_LIMIT_ENV: &str = "EVM2_JIT_HELPER_MEMORY_LIMIT_BYTES";
 const JIT_HELPER_CPU_COUNT_ENV: &str = "EVM2_JIT_HELPER_CPU_COUNT";
@@ -113,6 +117,11 @@ pub struct RuntimeConfig {
     /// Defaults to [`JitMode::InProcess`].
     pub jit_mode: JitMode,
 
+    /// Compiler backend selection (`Auto`, `Llvm`, or `Forge`).
+    ///
+    /// Defaults to [`BackendSelection::Auto`] (prefers LLVM if enabled, otherwise Forge).
+    pub backend: BackendSelection,
+
     /// Helper executable used when [`jit_mode`](Self::jit_mode)
     /// is [`JitMode::OutOfProcess`].
     ///
@@ -202,11 +211,17 @@ impl FromStr for JitMode {
 impl RuntimeConfig {
     /// Applies runtime environment overrides.
     ///
-    /// Recognized variables are `EVM2_JIT_MODE`, `EVM2_JIT_HELPER_PATH`,
+    /// Recognized variables are `EVM2_JIT_MODE`, `EVM2_JIT_BACKEND`, `EVM2_JIT_HELPER_PATH`,
     /// `EVM2_JIT_HELPER_MEMORY_LIMIT_BYTES`, and `EVM2_JIT_HELPER_CPU_COUNT`.
     pub fn with_env_overrides(mut self) -> eyre::Result<Self> {
         if let Some(mode) = env_var(JIT_MODE_ENV) {
             self.jit_mode = mode.parse().map_err(|e: String| eyre::eyre!("{JIT_MODE_ENV}: {e}"))?;
+        }
+        if self.backend == BackendSelection::Auto
+            && let Some(backend) = env_var(JIT_BACKEND_ENV)
+        {
+            self.backend =
+                backend.parse().map_err(|e: String| eyre::eyre!("{JIT_BACKEND_ENV}: {e}"))?;
         }
         if let Some(path) = env_path(JIT_HELPER_PATH_ENV) {
             self.jit_helper_path = Some(path);
@@ -237,6 +252,7 @@ impl Default for RuntimeConfig {
             host: HostConfig::for_types::<BaseEvmTypes>(),
             aot: false,
             jit_mode: JitMode::default(),
+            backend: BackendSelection::default(),
             jit_helper_path: None,
             blocking: false,
             on_compilation: None,

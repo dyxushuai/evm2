@@ -5,10 +5,11 @@ use alloy_primitives::{B256, keccak256};
 use dashmap::DashMap;
 use evm2::{SpecId, version::GasId};
 use std::{
-    array, fs,
+    array, fmt, fs,
     hash::{Hash, Hasher},
     io::Write,
     path::PathBuf,
+    str::FromStr,
 };
 
 /// Runtime cache key: the minimal identity for a compiled program at runtime.
@@ -50,20 +51,26 @@ pub struct ArtifactKey {
 }
 
 impl ArtifactKey {
+    /// Returns the key of an AOT artifact that `backend` produces for `runtime` under
+    /// `opt_level` and the compile configuration with digest `config_hash`.
+    pub(crate) const fn new(
+        runtime: RuntimeCacheKey,
+        backend: BackendSelection,
+        opt_level: OptimizationLevel,
+        config_hash: B256,
+    ) -> Self {
+        Self { runtime, backend, opt_level, abi_version: crate::ABI_VERSION, config_hash }
+    }
+
     /// Returns the key of an AOT artifact that the LLVM backend produces for `runtime` under
     /// `opt_level` and the compile configuration with digest `config_hash`.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) const fn llvm(
         runtime: RuntimeCacheKey,
         opt_level: OptimizationLevel,
         config_hash: B256,
     ) -> Self {
-        Self {
-            runtime,
-            backend: BackendSelection::Llvm,
-            opt_level,
-            abi_version: crate::ABI_VERSION,
-            config_hash,
-        }
+        Self::new(runtime, BackendSelection::Llvm, opt_level, config_hash)
     }
 }
 
@@ -123,6 +130,109 @@ pub enum BackendSelection {
     Auto,
     /// Use the LLVM backend.
     Llvm,
+    /// Use the Forge backend.
+    Forge,
+}
+
+impl BackendSelection {
+    /// Rejects explicit backend selections whose feature was not compiled in, while allowing
+    /// [`BackendSelection::Auto`] so callers that never compile can still initialize.
+    pub(crate) fn validate_explicit(self) -> eyre::Result<()> {
+        match self {
+            Self::Auto => Ok(()),
+            Self::Llvm | Self::Forge => self.resolve().map(|_| ()),
+        }
+    }
+
+    /// Returns the concrete backend used in [`ArtifactKey`]s for this selection.
+    pub(crate) const fn effective_artifact_backend(self) -> Self {
+        match self {
+            Self::Auto => {
+                if cfg!(feature = "llvm") {
+                    Self::Llvm
+                } else if cfg!(feature = "forge") {
+                    Self::Forge
+                } else {
+                    Self::Llvm
+                }
+            }
+            Self::Llvm => Self::Llvm,
+            Self::Forge => Self::Forge,
+        }
+    }
+
+    /// Resolves this selection into a compiled-in concrete backend.
+    #[allow(clippy::missing_const_for_fn)]
+    pub(crate) fn resolve(self) -> eyre::Result<ResolvedBackend> {
+        match self {
+            Self::Auto => {
+                #[cfg(feature = "llvm")]
+                {
+                    Ok(ResolvedBackend::Llvm)
+                }
+                #[cfg(all(not(feature = "llvm"), feature = "forge"))]
+                {
+                    Ok(ResolvedBackend::Forge)
+                }
+                #[cfg(not(any(feature = "llvm", feature = "forge")))]
+                {
+                    eyre::bail!("no JIT backend compiled in (enable `llvm` or `forge`)")
+                }
+            }
+            Self::Llvm => {
+                #[cfg(feature = "llvm")]
+                {
+                    Ok(ResolvedBackend::Llvm)
+                }
+                #[cfg(not(feature = "llvm"))]
+                {
+                    eyre::bail!("LLVM backend requested, but the `llvm` feature is not enabled")
+                }
+            }
+            Self::Forge => {
+                #[cfg(feature = "forge")]
+                {
+                    Ok(ResolvedBackend::Forge)
+                }
+                #[cfg(not(feature = "forge"))]
+                {
+                    eyre::bail!("Forge backend requested, but the `forge` feature is not enabled")
+                }
+            }
+        }
+    }
+}
+
+impl FromStr for BackendSelection {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.to_ascii_lowercase().as_str() {
+            "auto" => Ok(Self::Auto),
+            "llvm" => Ok(Self::Llvm),
+            "forge" => Ok(Self::Forge),
+            _ => Err(format!("unknown JIT backend: {s} (expected auto, llvm, or forge)")),
+        }
+    }
+}
+
+impl fmt::Display for BackendSelection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Auto => "auto",
+            Self::Llvm => "llvm",
+            Self::Forge => "forge",
+        })
+    }
+}
+
+/// Concrete compiled-in backend selected for a runtime instance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum ResolvedBackend {
+    #[cfg(feature = "llvm")]
+    Llvm,
+    #[cfg(feature = "forge")]
+    Forge,
 }
 
 /// Trait for loading and storing compiled artifacts.
@@ -343,5 +453,10 @@ mod tests {
     #[test]
     fn backend_selection_defaults_to_auto() {
         assert_eq!(BackendSelection::default(), BackendSelection::Auto);
+        assert_eq!("auto".parse::<BackendSelection>().unwrap(), BackendSelection::Auto);
+        assert_eq!("LLVM".parse::<BackendSelection>().unwrap(), BackendSelection::Llvm);
+        assert_eq!("forge".parse::<BackendSelection>().unwrap(), BackendSelection::Forge);
+        assert!("cranelift".parse::<BackendSelection>().is_err());
+        assert_eq!(BackendSelection::Forge.to_string(), "forge");
     }
 }

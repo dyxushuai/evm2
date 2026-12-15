@@ -25,6 +25,8 @@ struct ReplayOptions {
     dump_state: bool,
     blockchain_mode: BlockchainTestExecutionMode,
     state_mode: StateTestExecutionMode,
+    #[cfg(any(feature = "jit", feature = "forge"))]
+    backend: evm2_eest::JitBackendSelection,
     db_stats: bool,
     /// Glob over the EEST test/case name (`--filter-test`).
     test_filter: NameFilter,
@@ -40,7 +42,7 @@ struct FileReplay {
 }
 
 pub(crate) fn run(command: Replay) -> Result<()> {
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", feature = "forge"))]
     if command.json_traces && (command.jit || command.aot) {
         return Err(Error::InvalidArgs(
             "--json-traces requires the interpreter backend; drop --jit/--aot".to_string(),
@@ -52,6 +54,8 @@ pub(crate) fn run(command: Replay) -> Result<()> {
         dump_state: command.dump_state,
         blockchain_mode: replay_blockchain_execution_mode(&command),
         state_mode: replay_state_execution_mode(&command),
+        #[cfg(any(feature = "jit", feature = "forge"))]
+        backend: command.backend.into_runtime(),
         db_stats: command.db_stats,
         test_filter: NameFilter::new(command.filter_test),
         file_filter: NameFilter::new(command.filter_file),
@@ -152,6 +156,8 @@ fn replay_file(path: &Path, options: &ReplayOptions) -> Result<FileReplay> {
             &suite,
             BlockchainTestExecuteConfig {
                 mode: options.blockchain_mode,
+                #[cfg(any(feature = "jit", feature = "forge"))]
+                backend: options.backend,
                 db_stats: options.db_stats,
                 trace: options.trace,
                 print_json_outcome: options.print_json_outcome,
@@ -179,6 +185,8 @@ fn replay_file(path: &Path, options: &ReplayOptions) -> Result<FileReplay> {
                 &input,
                 StateTestExecuteConfig {
                     mode: options.state_mode,
+                    #[cfg(any(feature = "jit", feature = "forge"))]
+                    backend: options.backend,
                     db_stats: options.db_stats,
                     trace: options.trace,
                     print_json_outcome: options.print_json_outcome,
@@ -196,6 +204,8 @@ fn replay_file(path: &Path, options: &ReplayOptions) -> Result<FileReplay> {
                 &input,
                 BlockchainTestExecuteConfig {
                     mode: options.blockchain_mode,
+                    #[cfg(any(feature = "jit", feature = "forge"))]
+                    backend: options.backend,
                     db_stats: options.db_stats,
                     trace: options.trace,
                     print_json_outcome: options.print_json_outcome,
@@ -251,7 +261,7 @@ fn collect_json_files_into(dir: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
 }
 
 const fn replay_state_execution_mode(_command: &Replay) -> StateTestExecutionMode {
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", feature = "forge"))]
     {
         if _command.jit {
             return StateTestExecutionMode::Jit;
@@ -264,7 +274,7 @@ const fn replay_state_execution_mode(_command: &Replay) -> StateTestExecutionMod
 }
 
 const fn replay_blockchain_execution_mode(_command: &Replay) -> BlockchainTestExecutionMode {
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", feature = "forge"))]
     {
         if _command.jit {
             return BlockchainTestExecutionMode::Jit;
@@ -523,7 +533,7 @@ mod collect_tests {
     }
 }
 
-#[cfg(all(test, feature = "jit"))]
+#[cfg(all(test, any(feature = "jit", feature = "forge")))]
 mod tests {
     use super::{
         BlockchainTestExecutionMode, Replay, StateTestExecutionMode,
@@ -537,6 +547,7 @@ mod tests {
             filter_file: None,
             jit,
             aot,
+            backend: crate::args::CliBackend::Auto,
             db_stats: false,
             json_traces: false,
             json_output: false,
