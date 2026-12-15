@@ -114,7 +114,7 @@ jobs:
         if: matrix.os == 'linux'
         run: cargo test -p evm2-jit-runtime --no-default-features --features forge --test out_of_process_forge_memory
       - name: Test evm2-eest unit tests (Forge)
-        run: cargo nextest run -p evm2-eest --no-default-features --features forge --lib --no-fail-fast
+        run: cargo nextest run -p evm2-eest --no-default-features --features forge --lib --ignore-default-filter --no-fail-fast
 
   forge-ci-green:
     name: forge ci green
