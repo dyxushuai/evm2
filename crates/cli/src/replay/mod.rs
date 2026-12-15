@@ -204,6 +204,8 @@ fn replay_file(path: &Path, options: &ReplayOptions) -> Result<FileReplay> {
                 &input,
                 BlockchainTestExecuteConfig {
                     mode: options.blockchain_mode,
+                    #[cfg(any(feature = "jit", feature = "forge"))]
+                    backend: options.backend,
                     db_stats: options.db_stats,
                     trace: options.trace,
                     print_json_outcome: options.print_json_outcome,
