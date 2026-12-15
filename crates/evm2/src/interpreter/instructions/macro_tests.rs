@@ -23,6 +23,7 @@ const NO_STACK_PREAMBLE_OPCODE: u8 = 0x0e;
 const CONCRETE_EQ_OPCODE: u8 = 0x0f;
 const TYPE_BOUND_OPCODE: u8 = 0x1d;
 const ASSOC_BOUND_OPCODE: u8 = 0x1e;
+const STACK_NAMED_OUTPUT_OPCODE: u8 = 0x1f;
 const ADD_ISZERO_OPCODE: u8 = 0x21;
 const EXP_LOGIC_OPCODE: u8 = 0x22;
 const SLOT_LOGIC_OPCODE: u8 = 0x23;
@@ -353,6 +354,11 @@ impl<I: Hookable<TestTypes>> Hooks<TestTypes, I> for RecordSstore {
     }
 }
 
+#[instruction]
+fn macro_stack_named_output() -> Result<stack> {
+    *stack = Word::from(0x57ac_u64);
+}
+
 struct MacroConfig;
 
 impl EvmConfig<TestTypes> for MacroConfig {
@@ -417,6 +423,7 @@ const fn macro_opcode_config() -> OpcodeConfig<TestTypes> {
             HOOKED_SSTORE_OPCODE,
             0,
         );
+    config.set_instruction::<macro_stack_named_output<TestTypes>>(STACK_NAMED_OUTPUT_OPCODE, 0);
     config
 }
 
@@ -652,4 +659,12 @@ fn hook_points_inside_sstore_compose() {
         run(RunConfig::new(code).gas_limit(100_000))
     };
     assert_eq!(*gas_after + Word::from(SSTORE_SURCHARGE), plain.stack()[0]);
+}
+
+#[test]
+fn instruction_macro_output_named_stack() {
+    let interp = run(RunConfig::new([STACK_NAMED_OUTPUT_OPCODE, op::STOP]));
+
+    assert_eq!(interp.err, InstrStop::Stop);
+    assert_eq!(interp.stack(), [Word::from(0x57ac_u64)]);
 }
