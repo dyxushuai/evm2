@@ -1,5 +1,5 @@
 use crate::discover::find_json_tests;
-#[cfg(feature = "jit")]
+#[cfg(any(feature = "jit", feature = "forge"))]
 use crate::execution::CompiledMode;
 use libtest_mimic::{Arguments, Failed, Trial};
 use std::{
@@ -240,7 +240,7 @@ pub(crate) const fn descend_all(_: &Path) -> bool {
     true
 }
 
-#[cfg(feature = "jit")]
+#[cfg(any(feature = "jit", feature = "forge"))]
 pub(crate) fn compiled_roots(roots: Vec<TestRoot>, mode: CompiledMode) -> Vec<TestRoot> {
     roots
         .into_iter()
@@ -251,7 +251,7 @@ pub(crate) fn compiled_roots(roots: Vec<TestRoot>, mode: CompiledMode) -> Vec<Te
         .collect()
 }
 
-#[cfg(all(test, feature = "jit"))]
+#[cfg(all(test, any(feature = "jit", feature = "forge")))]
 mod tests {
     use super::*;
     use std::path::PathBuf;

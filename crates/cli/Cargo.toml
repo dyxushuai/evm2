@@ -47,8 +47,9 @@ zstd.workspace = true
 
 # jit
 evm2-jit-context = { workspace = true, optional = true }
+evm2-jit-forge = { workspace = true, optional = true }
 evm2-jit-llvm = { workspace = true, optional = true }
-evm2-jit-runtime = { workspace = true, features = ["llvm"], optional = true }
+evm2-jit-runtime = { workspace = true, default-features = false, optional = true }
 libloading = { version = "0.9", optional = true }
 open = { version = "5", optional = true }
 
@@ -72,6 +73,17 @@ jit = [
     "dep:evm2-jit-build",
     "dep:libloading",
     "dep:open",
+    "evm2-jit-runtime/llvm",
+]
+forge = [
+    "evm2-eest/forge",
+    "dep:evm2-jit-context",
+    "dep:evm2-jit-forge",
+    "dep:evm2-jit-runtime",
+    "dep:evm2-jit-build",
+    "dep:libloading",
+    "dep:open",
+    "evm2-jit-runtime/forge",
 ]
 # Faster but possibly less portable allocators. `mimalloc` takes precedence over `jemalloc`.
 jemalloc = ["dep:tikv-jemallocator"]

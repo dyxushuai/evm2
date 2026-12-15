@@ -1,5 +1,5 @@
 use alloy_consensus::{TxLegacy, transaction::Recovered};
-#[cfg(feature = "jit")]
+#[cfg(any(feature = "jit", feature = "forge"))]
 use alloy_primitives::Bytes;
 use alloy_primitives::{B256, TxKind, U256};
 use evm2::{
@@ -152,14 +152,14 @@ impl Case<'_> {
         )
     }
 
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", feature = "forge"))]
     pub(crate) fn entry_bytecode(&self) -> Option<Bytes> {
         let target = self.unit.transaction.to?;
         let account = self.unit.pre.get(&target)?;
         (!account.code.is_empty()).then(|| account.code.clone())
     }
 
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", feature = "forge"))]
     pub(crate) fn compiled_accounts(&self) -> Vec<CompiledAccount> {
         self.unit
             .pre
@@ -182,7 +182,7 @@ fn b256_to_u256(value: B256) -> U256 {
     value.into()
 }
 
-#[cfg(feature = "jit")]
+#[cfg(any(feature = "jit", feature = "forge"))]
 pub(crate) struct CompiledAccount {
     pub(crate) code_hash: B256,
     pub(crate) bytecode: Bytes,

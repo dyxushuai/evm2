@@ -8,7 +8,7 @@ use std::{env, time::Duration};
 
 #[path = "evm/fixture.rs"]
 mod fixture;
-#[cfg(feature = "jit")]
+#[cfg(any(feature = "jit", feature = "forge"))]
 #[path = "evm/jit.rs"]
 mod jit;
 #[path = "evm/mainnet.rs"]
@@ -43,8 +43,8 @@ fn evm(c: &mut Criterion) {
     );
     let bench_interpreter = matches!(shard.as_deref(), None | Some("interpreter"));
     assert!(
-        bench_interpreter || cfg!(feature = "jit"),
-        "JIT benchmark shards require the jit feature"
+        bench_interpreter || cfg!(any(feature = "jit", feature = "forge")),
+        "JIT benchmark shards require the jit or forge feature"
     );
 
     // The mainnet contracts take roughly half the JIT time. Filter before fixture loading and JIT
@@ -64,7 +64,7 @@ fn evm(c: &mut Criterion) {
 
     let bench_revm = bench_interpreter && env::var_os("EVM2_BENCH_REVM").is_some();
 
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", feature = "forge"))]
     let mut jit_compiler = (shard.as_deref() != Some("interpreter")).then(jit::Compiler::new);
 
     for bench in &cases {
@@ -76,7 +76,7 @@ fn evm(c: &mut Criterion) {
                     prepared.bench(&mut group);
                 }
 
-                #[cfg(feature = "jit")]
+                #[cfg(any(feature = "jit", feature = "forge"))]
                 if let Some(compiler) = &mut jit_compiler
                     && let Some(prepared) = jit::PreparedBench::load(bench, &suites, compiler)
                 {

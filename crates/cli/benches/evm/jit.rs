@@ -10,26 +10,129 @@ use evm2::{
 };
 use evm2_cli::evm_bench::{BenchCase, JitBench};
 use evm2_jit_context::{EvmCompilerFn, can_run_compiled};
-use evm2_jit_llvm::EvmLlvmBackend;
 use evm2_jit_runtime::{EvmCompiler, OptimizationLevel};
 use std::{borrow::Cow, collections::HashMap, sync::Arc};
 
+#[cfg(feature = "forge")]
+use evm2_jit_forge::EvmForgeBackend;
+
+#[cfg(feature = "jit")]
+use evm2_jit_llvm::EvmLlvmBackend;
+
 type BenchEvm = Evm<'static, BaseEvmTypes>;
-type LlvmCompiler = EvmCompiler<EvmLlvmBackend>;
+
+#[derive(Debug)]
+enum BenchCompiler {
+    #[cfg(feature = "jit")]
+    Llvm(EvmCompiler<EvmLlvmBackend>),
+    #[cfg(feature = "forge")]
+    Forge(EvmCompiler<EvmForgeBackend>),
+}
+
+impl BenchCompiler {
+    fn new(opt_level: OptimizationLevel) -> Self {
+        let selection = std::env::var("EVM2_JIT_BACKEND").ok();
+        match selection.as_deref().map(str::to_ascii_lowercase).as_deref() {
+            Some("forge") => Self::new_forge(opt_level),
+            Some("llvm") => Self::new_llvm(opt_level),
+            Some("auto") | None => {
+                #[cfg(feature = "jit")]
+                {
+                    Self::new_llvm(opt_level)
+                }
+                #[cfg(all(not(feature = "jit"), feature = "forge"))]
+                {
+                    Self::new_forge(opt_level)
+                }
+            }
+            Some(other) => panic!("unknown EVM2_JIT_BACKEND: {other}"),
+        }
+    }
+
+    fn new_llvm(opt_level: OptimizationLevel) -> Self {
+        #[cfg(feature = "jit")]
+        {
+            let mut compiler =
+                EvmCompiler::new_llvm(false).expect("LLVM JIT compiler must initialize");
+            compiler.set_opt_level(opt_level);
+            Self::Llvm(compiler)
+        }
+        #[cfg(not(feature = "jit"))]
+        {
+            let _ = opt_level;
+            panic!("LLVM backend requested, but the `jit` feature is not enabled");
+        }
+    }
+
+    fn new_forge(opt_level: OptimizationLevel) -> Self {
+        #[cfg(feature = "forge")]
+        {
+            let mut compiler =
+                EvmCompiler::new_forge(false).expect("Forge JIT compiler must initialize");
+            compiler.set_opt_level(opt_level);
+            Self::Forge(compiler)
+        }
+        #[cfg(not(feature = "forge"))]
+        {
+            let _ = opt_level;
+            panic!("Forge backend requested, but the `forge` feature is not enabled");
+        }
+    }
+
+    fn translate(&mut self, name: &str, code: &[u8], spec: SpecId) -> u32 {
+        match self {
+            #[cfg(feature = "jit")]
+            Self::Llvm(c) => {
+                c.translate(name, code, spec).expect("benchmark translation must succeed")
+            }
+            #[cfg(feature = "forge")]
+            Self::Forge(c) => {
+                c.translate(name, code, spec).expect("benchmark translation must succeed")
+            }
+        }
+    }
+
+    unsafe fn jit(&mut self, name: &str, code: &[u8], spec: SpecId) -> EvmCompilerFn {
+        match self {
+            #[cfg(feature = "jit")]
+            Self::Llvm(c) => unsafe { c.jit(name, code, spec) },
+            #[cfg(feature = "forge")]
+            Self::Forge(c) => unsafe { c.jit(name, code, spec) },
+        }
+        .expect("benchmark JIT compilation must succeed")
+    }
+
+    unsafe fn jit_function(&mut self, id: u32) -> EvmCompilerFn {
+        match self {
+            #[cfg(feature = "jit")]
+            Self::Llvm(c) => unsafe { c.jit_function(id) },
+            #[cfg(feature = "forge")]
+            Self::Forge(c) => unsafe { c.jit_function(id) },
+        }
+        .expect("benchmark JIT compilation must succeed")
+    }
+
+    fn clear_ir(&mut self) {
+        match self {
+            #[cfg(feature = "jit")]
+            Self::Llvm(c) => c.clear_ir(),
+            #[cfg(feature = "forge")]
+            Self::Forge(c) => c.clear_ir(),
+        }
+        .expect("benchmark JIT compiler IR must clear");
+    }
+}
 
 #[derive(Debug)]
 pub(crate) struct Compiler {
-    compiler: LlvmCompiler,
+    compiler: BenchCompiler,
     /// Functions compiled so far, shared by fixtures that contain the same contract.
     functions: HashMap<(B256, SpecId), EvmCompilerFn>,
 }
 
 impl Compiler {
     pub(crate) fn new() -> Self {
-        Self {
-            compiler: EvmCompiler::new_llvm(false).expect("LLVM JIT compiler must initialize"),
-            functions: HashMap::new(),
-        }
+        Self { compiler: BenchCompiler::new(OptimizationLevel::Default), functions: HashMap::new() }
     }
 }
 
@@ -67,12 +170,8 @@ impl PreparedBench {
         for account in accounts {
             let func = *compiler.functions.entry((account.code_hash, spec)).or_insert_with(|| {
                 let name = format!("contract_{:x}_{spec:?}", account.code_hash);
-                let func = unsafe {
-                    compiler.compiler.jit(&name, account.bytecode.as_ref(), spec).unwrap_or_else(
-                        |err| panic!("{} benchmark JIT compilation failed: {err:?}", bench.name),
-                    )
-                };
-                compiler.compiler.clear_ir().expect("benchmark JIT compiler IR must clear");
+                let func = unsafe { compiler.compiler.jit(&name, account.bytecode.as_ref(), spec) };
+                compiler.compiler.clear_ir();
                 func
             });
             functions.insert(account.code_hash, func);
@@ -110,11 +209,9 @@ impl PreparedBench {
         if let Some(bytecode) = &self.entry_bytecode {
             group.bench_function(format!("{}/jit/translate", self.name), |b| {
                 b.iter_batched_ref(
-                    || new_compiler(OptimizationLevel::Default),
+                    || BenchCompiler::new(OptimizationLevel::Default),
                     |compiler| {
-                        compiler
-                            .translate(self.name.as_ref(), bytecode.as_ref(), self.spec)
-                            .unwrap();
+                        compiler.translate(self.name.as_ref(), bytecode.as_ref(), self.spec);
                     },
                     BatchSize::PerIteration,
                 )
@@ -124,16 +221,16 @@ impl PreparedBench {
                 group.bench_function(format!("{}/jit/compile", self.name), |b| {
                     b.iter_batched_ref(
                         || {
-                            let mut compiler = new_compiler(OptimizationLevel::default());
-                            let id = compiler
-                                .translate(self.name.as_ref(), bytecode.as_ref(), self.spec)
-                                .expect("benchmark translation must succeed");
+                            let mut compiler = BenchCompiler::new(OptimizationLevel::default());
+                            let id = compiler.translate(
+                                self.name.as_ref(),
+                                bytecode.as_ref(),
+                                self.spec,
+                            );
                             (compiler, id)
                         },
                         |(compiler, id)| unsafe {
-                            compiler
-                                .jit_function(*id)
-                                .expect("benchmark JIT compilation must succeed");
+                            compiler.jit_function(*id);
                         },
                         BatchSize::PerIteration,
                     )
@@ -204,10 +301,4 @@ impl InterpreterRunner<BaseEvmTypes> for FixedJitRunner {
 
 fn new_evm(spec: SpecId, block: BlockEnv, db: InMemoryDB) -> BenchEvm {
     BenchEvm::new(spec, block, ethereum_tx_registry(spec), db, Precompiles::base(spec))
-}
-
-fn new_compiler(opt_level: OptimizationLevel) -> LlvmCompiler {
-    let mut compiler = EvmCompiler::new_llvm(false).expect("LLVM JIT compiler must initialize");
-    compiler.set_opt_level(opt_level);
-    compiler
 }

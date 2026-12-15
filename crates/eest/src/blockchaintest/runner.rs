@@ -3,7 +3,7 @@ use super::{
     execute::{ExecuteConfig, ExecutionMode, execute_test_suite},
 };
 use crate::harness::{TestSuite, contains_any, run_json_harnesses};
-#[cfg(feature = "jit")]
+#[cfg(any(feature = "jit", feature = "forge"))]
 use crate::{
     blockchaintest::execute::execute_test_suites, execution::CompiledMode, harness::compiled_roots,
 };
@@ -19,7 +19,7 @@ pub fn run() -> ExitCode {
 }
 
 pub(crate) fn suites() -> Vec<TestSuite> {
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", feature = "forge"))]
     {
         let mut suites = vec![suite()];
         suites.push(TestSuite {
@@ -41,7 +41,7 @@ pub(crate) fn suites() -> Vec<TestSuite> {
         suites
     }
 
-    #[cfg(not(feature = "jit"))]
+    #[cfg(not(any(feature = "jit", feature = "forge")))]
     {
         vec![suite()]
     }
@@ -76,32 +76,32 @@ fn run_file_with_mode(path: PathBuf, mode: ExecutionMode) -> Result<(), Failed> 
     .map_err(|err| err.to_string().into())
 }
 
-#[cfg(feature = "jit")]
+#[cfg(any(feature = "jit", feature = "forge"))]
 fn run_file_jit(path: PathBuf) -> Result<(), Failed> {
     run_compiled_file(path, CompiledMode::Jit)
 }
 
-#[cfg(feature = "jit")]
+#[cfg(any(feature = "jit", feature = "forge"))]
 fn run_files_jit(paths: Vec<PathBuf>) -> Result<(), Failed> {
     run_compiled_files(paths, CompiledMode::Jit)
 }
 
-#[cfg(feature = "jit")]
+#[cfg(any(feature = "jit", feature = "forge"))]
 fn run_file_aot(path: PathBuf) -> Result<(), Failed> {
     run_compiled_file(path, CompiledMode::Aot)
 }
 
-#[cfg(feature = "jit")]
+#[cfg(any(feature = "jit", feature = "forge"))]
 fn run_files_aot(paths: Vec<PathBuf>) -> Result<(), Failed> {
     run_compiled_files(paths, CompiledMode::Aot)
 }
 
-#[cfg(feature = "jit")]
+#[cfg(any(feature = "jit", feature = "forge"))]
 fn run_compiled_file(path: PathBuf, mode: CompiledMode) -> Result<(), Failed> {
     run_file_with_mode(path, mode.execution_mode())
 }
 
-#[cfg(feature = "jit")]
+#[cfg(any(feature = "jit", feature = "forge"))]
 fn run_compiled_files(paths: Vec<PathBuf>, mode: CompiledMode) -> Result<(), Failed> {
     execute_test_suites(
         &paths,

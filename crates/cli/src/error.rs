@@ -37,13 +37,13 @@ pub(crate) enum Error {
     },
     #[error("fuzzer failed: {0}")]
     Fuzzer(String),
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", feature = "forge"))]
     #[error("failed to run JIT helper")]
     JitHelper {
         #[source]
         source: evm2_jit_runtime::eyre::Report,
     },
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", feature = "forge"))]
     #[error("failed to run bytecode command")]
     Run {
         #[source]
@@ -53,7 +53,7 @@ pub(crate) enum Error {
     UnknownFixtureKind { path: std::path::PathBuf },
     #[error("{failed} of {total} replayed fixtures failed")]
     ReplayFailures { failed: usize, total: usize },
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", feature = "forge"))]
     #[error("invalid arguments: {0}")]
     InvalidArgs(String),
 }
