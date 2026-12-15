@@ -88,10 +88,13 @@ jobs:
             runner: ubuntu-24.04-arm
             os: linux
           - name: macos-arm64
-            runner: macos-14
+            runner: macos-latest
             os: macos
     steps:
       - uses: actions/checkout@v4
+      - name: Install lld (Linux)
+        if: matrix.os == 'linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends lld
       - uses: dtolnay/rust-toolchain@stable
       - uses: rui314/setup-mold@v1
         if: matrix.os == 'linux'
@@ -119,6 +122,7 @@ jobs:
     needs: [changes, lint-and-docs, forge-test]
     runs-on: ubuntu-latest
     steps:
-      - uses: re-actors/alls-green@v1
+      - uses: re-actors/alls-green@v1.3.0
         with:
           jobs: ${{ toJSON(needs) }}
+          allowed-skips: lint-and-docs, forge-test
