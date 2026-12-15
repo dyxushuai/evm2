@@ -34,6 +34,20 @@ impl EvmForgeBuilder<'_> {
         self.emit_inst1(InstData::Iconst { ty, imm }, ty)
     }
 
+    pub(crate) fn ir_const_i64(&self, v: IrValue) -> Option<i64> {
+        match self.state.func.value_def(v) {
+            forge_ir::ValueDef::Result(inst, _) => match *self.state.func.inst(inst) {
+                InstData::Iconst { ty: IrType::I64, imm } => Some(imm),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    pub(crate) fn is_ir_zero_i64(&self, v: IrValue) -> bool {
+        self.ir_const_i64(v) == Some(0)
+    }
+
     pub(crate) fn ir_unary(&mut self, op: UnaryOp, ty: IrType, arg: IrValue) -> IrValue {
         self.emit_inst1(InstData::Unary { op, ty, arg }, ty)
     }

@@ -1,6 +1,6 @@
 //! Zero-LLVM in-memory relocatable ELF/Mach-O loader for Forge JIT and AOT execution.
 
-use crate::FxHashMap;
+use crate::{FxHashMap, FxHashSet};
 use evm2_jit_backend::{Result, eyre};
 use object::{
     BinaryFormat, Object, ObjectSection, ObjectSymbol, RelocationTarget, SectionIndex, SectionKind,
@@ -279,8 +279,8 @@ pub(crate) fn link_jit_module(
     let mut rx_len: usize = 0;
     let mut ro_len: usize = 0;
     let mut rw_len: usize = 0;
-    let mut stub_budget: usize = 0;
-    let mut got_budget: usize = 0;
+    let mut stub_targets: FxHashSet<(RelocationTarget, i64)> = FxHashSet::default();
+    let mut got_targets: FxHashSet<RelocationTarget> = FxHashSet::default();
 
     for section in obj.sections() {
         let region = match section.kind() {
@@ -320,16 +320,20 @@ pub(crate) fn link_jit_module(
         for (_, reloc) in section.relocations() {
             let flags = reloc.flags();
             if arch::needs_trampoline(flags) {
-                stub_budget = stub_budget
-                    .checked_add(arch::STUB_LEN)
-                    .ok_or_else(|| eyre::eyre!("stub budget overflow"))?;
+                stub_targets.insert((reloc.target(), reloc.addend()));
             }
             if arch::needs_got_slot(flags) {
-                got_budget =
-                    got_budget.checked_add(8).ok_or_else(|| eyre::eyre!("GOT budget overflow"))?;
+                got_targets.insert(reloc.target());
             }
         }
     }
+
+    let stub_budget = stub_targets
+        .len()
+        .checked_mul(arch::STUB_LEN)
+        .ok_or_else(|| eyre::eyre!("stub budget overflow"))?;
+    let got_budget =
+        got_targets.len().checked_mul(8).ok_or_else(|| eyre::eyre!("GOT budget overflow"))?;
 
     let stub_base_in_rx = checked_align_up(rx_len, 16)?;
     let rx_raw = stub_base_in_rx

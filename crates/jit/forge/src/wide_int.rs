@@ -30,6 +30,14 @@ impl EvmForgeBuilder<'_> {
         self.repr(v).as_i256()
     }
 
+    fn i256_nonzero_limbs(&self, limbs: [IrValue; 4]) -> usize {
+        let mut n = 4;
+        while n > 0 && self.is_ir_zero_i64(limbs[n - 1]) {
+            n -= 1;
+        }
+        n
+    }
+
     pub(crate) fn i160_limbs(&self, v: ForgeValue) -> [IrValue; 3] {
         self.repr(v).as_i160()
     }
@@ -109,8 +117,17 @@ impl EvmForgeBuilder<'_> {
             }
             if let Some(k) = small_u64(c) {
                 let a = self.i256_limbs(dyn_val);
+                let a_n = self.i256_nonzero_limbs(a);
                 let zero = self.ir_iconst(IrType::I64, 0);
                 let k_ir = self.ir_iconst(IrType::I64, k as i64);
+                if a_n <= 1 {
+                    let (r0, c0) = self.ir_overflow(OverflowOp::Uadd, a[0], k_ir);
+                    let r1 = self.ir_uext(IrType::I64, c0);
+                    return self.push_value(ValueRepr::I256 {
+                        limbs: [r0, r1, zero, zero],
+                        known_const: None,
+                    });
+                }
                 let (r0, r1) = self.add128_u64((a[0], a[1]), k_ir);
                 let c1 = if k == 1 {
                     let lo_or = self.ir_binary(BinaryOp::Bor, r0, r1);
@@ -121,7 +138,8 @@ impl EvmForgeBuilder<'_> {
                     self.ir_binary(BinaryOp::Band, r1_zero, r0_lt)
                 };
                 let c1_64 = self.ir_uext(IrType::I64, c1);
-                let (r2, r3) = self.add128_u64((a[2], a[3]), c1_64);
+                let (r2, r3) =
+                    if a_n <= 2 { (c1_64, zero) } else { self.add128_u64((a[2], a[3]), c1_64) };
                 return self
                     .push_value(ValueRepr::I256 { limbs: [r0, r1, r2, r3], known_const: None });
             }
@@ -129,11 +147,25 @@ impl EvmForgeBuilder<'_> {
 
         let a = self.i256_limbs(lhs);
         let b = self.i256_limbs(rhs);
+        let a_n = self.i256_nonzero_limbs(a);
+        let b_n = self.i256_nonzero_limbs(b);
+        if a_n <= 1 && b_n <= 1 {
+            let zero = self.ir_iconst(IrType::I64, 0);
+            let (r0, c0) = self.ir_overflow(OverflowOp::Uadd, a[0], b[0]);
+            let r1 = self.ir_uext(IrType::I64, c0);
+            return self
+                .push_value(ValueRepr::I256 { limbs: [r0, r1, zero, zero], known_const: None });
+        }
         let (r0, r1) = self.add128_pair((a[0], a[1]), (b[0], b[1]));
         let c1 = self.u128_ult((r0, r1), (a[0], a[1]));
         let c1_64 = self.ir_uext(IrType::I64, c1);
-        let (t2, t3) = self.add128_pair((a[2], a[3]), (b[2], b[3]));
-        let (r2, r3) = self.add128_u64((t2, t3), c1_64);
+        let (r2, r3) = if a_n <= 2 && b_n <= 2 {
+            let zero = self.ir_iconst(IrType::I64, 0);
+            (c1_64, zero)
+        } else {
+            let (t2, t3) = self.add128_pair((a[2], a[3]), (b[2], b[3]));
+            self.add128_u64((t2, t3), c1_64)
+        };
         self.push_value(ValueRepr::I256 { limbs: [r0, r1, r2, r3], known_const: None })
     }
 
@@ -156,8 +188,18 @@ impl EvmForgeBuilder<'_> {
             }
             if let Some(k) = small_u64(c) {
                 let a = self.i256_limbs(lhs);
+                let a_n = self.i256_nonzero_limbs(a);
                 let zero = self.ir_iconst(IrType::I64, 0);
                 let k_ir = self.ir_iconst(IrType::I64, k as i64);
+                if a_n <= 1 {
+                    let (r0, b0) = self.ir_overflow(OverflowOp::Usub, a[0], k_ir);
+                    let b0_64 = self.ir_uext(IrType::I64, b0);
+                    let hi = self.ir_binary(BinaryOp::Isub, zero, b0_64);
+                    return self.push_value(ValueRepr::I256 {
+                        limbs: [r0, hi, hi, hi],
+                        known_const: None,
+                    });
+                }
                 let (r0, r1) = self.sub128_u64((a[0], a[1]), k_ir);
                 let b1 = if k == 1 {
                     let lo_or = self.ir_binary(BinaryOp::Bor, a[0], a[1]);
@@ -168,7 +210,12 @@ impl EvmForgeBuilder<'_> {
                     self.ir_binary(BinaryOp::Band, a1_zero, a0_lt)
                 };
                 let b1_64 = self.ir_uext(IrType::I64, b1);
-                let (r2, r3) = self.sub128_u64((a[2], a[3]), b1_64);
+                let (r2, r3) = if a_n <= 2 {
+                    let hi = self.ir_binary(BinaryOp::Isub, zero, b1_64);
+                    (hi, hi)
+                } else {
+                    self.sub128_u64((a[2], a[3]), b1_64)
+                };
                 return self
                     .push_value(ValueRepr::I256 { limbs: [r0, r1, r2, r3], known_const: None });
             }
@@ -176,11 +223,26 @@ impl EvmForgeBuilder<'_> {
 
         let a = self.i256_limbs(lhs);
         let b = self.i256_limbs(rhs);
+        let a_n = self.i256_nonzero_limbs(a);
+        let b_n = self.i256_nonzero_limbs(b);
+        if a_n <= 1 && b_n <= 1 {
+            let zero = self.ir_iconst(IrType::I64, 0);
+            let (r0, b0) = self.ir_overflow(OverflowOp::Usub, a[0], b[0]);
+            let b0_64 = self.ir_uext(IrType::I64, b0);
+            let hi = self.ir_binary(BinaryOp::Isub, zero, b0_64);
+            return self.push_value(ValueRepr::I256 { limbs: [r0, hi, hi, hi], known_const: None });
+        }
         let (r0, r1) = self.sub128_pair((a[0], a[1]), (b[0], b[1]));
         let b1 = self.u128_ult((a[0], a[1]), (b[0], b[1]));
         let b1_64 = self.ir_uext(IrType::I64, b1);
-        let (t2, t3) = self.sub128_pair((a[2], a[3]), (b[2], b[3]));
-        let (r2, r3) = self.sub128_u64((t2, t3), b1_64);
+        let (r2, r3) = if a_n <= 2 && b_n <= 2 {
+            let zero = self.ir_iconst(IrType::I64, 0);
+            let hi = self.ir_binary(BinaryOp::Isub, zero, b1_64);
+            (hi, hi)
+        } else {
+            let (t2, t3) = self.sub128_pair((a[2], a[3]), (b[2], b[3]));
+            self.sub128_u64((t2, t3), b1_64)
+        };
         self.push_value(ValueRepr::I256 { limbs: [r0, r1, r2, r3], known_const: None })
     }
 
@@ -206,13 +268,28 @@ impl EvmForgeBuilder<'_> {
             }
             if let Some(k) = small_u64(c) {
                 let a = self.i256_limbs(dyn_val);
+                let a_n = self.i256_nonzero_limbs(a);
                 let k_ir = self.ir_iconst(IrType::I64, k as i64);
                 let r0 = self.ir_binary(BinaryOp::Imul, a[0], k_ir);
                 let c1 = self.ir_binary(BinaryOp::Umulhi, a[0], k_ir);
+                if a_n <= 1 {
+                    let zero = self.ir_iconst(IrType::I64, 0);
+                    return self.push_value(ValueRepr::I256 {
+                        limbs: [r0, c1, zero, zero],
+                        known_const: None,
+                    });
+                }
 
                 let p1_lo = self.ir_binary(BinaryOp::Imul, a[1], k_ir);
                 let p1_hi = self.ir_binary(BinaryOp::Umulhi, a[1], k_ir);
                 let (r1, c2) = self.add128_u64((p1_lo, p1_hi), c1);
+                if a_n <= 2 {
+                    let zero = self.ir_iconst(IrType::I64, 0);
+                    return self.push_value(ValueRepr::I256 {
+                        limbs: [r0, r1, c2, zero],
+                        known_const: None,
+                    });
+                }
 
                 let p2_lo = self.ir_binary(BinaryOp::Imul, a[2], k_ir);
                 let p2_hi = self.ir_binary(BinaryOp::Umulhi, a[2], k_ir);
@@ -227,6 +304,15 @@ impl EvmForgeBuilder<'_> {
 
         let a = self.i256_limbs(lhs);
         let b = self.i256_limbs(rhs);
+        let a_n = self.i256_nonzero_limbs(a);
+        let b_n = self.i256_nonzero_limbs(b);
+        if a_n <= 1 && b_n <= 1 {
+            let zero = self.ir_iconst(IrType::I64, 0);
+            let r0 = self.ir_binary(BinaryOp::Imul, a[0], b[0]);
+            let r1 = self.ir_binary(BinaryOp::Umulhi, a[0], b[0]);
+            return self
+                .push_value(ValueRepr::I256 { limbs: [r0, r1, zero, zero], known_const: None });
+        }
 
         // Column 0: a[0] * b[0]
         let r0 = self.ir_binary(BinaryOp::Imul, a[0], b[0]);
@@ -293,7 +379,40 @@ impl EvmForgeBuilder<'_> {
 
         let a = self.i256_limbs(lhs);
         let b = self.i256_limbs(rhs);
-        let limbs = std::array::from_fn(|i| self.ir_binary(op, a[i], b[i]));
+        let limbs = std::array::from_fn(|i| {
+            let ca = self.ir_const_i64(a[i]);
+            let cb = self.ir_const_i64(b[i]);
+            if let (Some(x), Some(y)) = (ca, cb) {
+                let folded = match op {
+                    BinaryOp::Band => x & y,
+                    BinaryOp::Bor => x | y,
+                    BinaryOp::Bxor => x ^ y,
+                    _ => return self.ir_binary(op, a[i], b[i]),
+                };
+                return self.ir_iconst(IrType::I64, folded);
+            }
+            match op {
+                BinaryOp::Band => match (ca, cb) {
+                    (Some(0), _) | (_, Some(0)) => self.ir_iconst(IrType::I64, 0),
+                    (Some(-1), _) => b[i],
+                    (_, Some(-1)) => a[i],
+                    _ => self.ir_binary(op, a[i], b[i]),
+                },
+                BinaryOp::Bor => match (ca, cb) {
+                    (Some(0), _) => b[i],
+                    (_, Some(0)) => a[i],
+                    (Some(-1), _) | (_, Some(-1)) => self.ir_iconst(IrType::I64, -1),
+                    _ => self.ir_binary(op, a[i], b[i]),
+                },
+                BinaryOp::Bxor => match (ca, cb) {
+                    (Some(0), _) => b[i],
+                    (_, Some(0)) => a[i],
+                    _ if a[i] == b[i] => self.ir_iconst(IrType::I64, 0),
+                    _ => self.ir_binary(op, a[i], b[i]),
+                },
+                _ => self.ir_binary(op, a[i], b[i]),
+            }
+        });
         self.push_value(ValueRepr::I256 { limbs, known_const: None })
     }
 
@@ -314,7 +433,16 @@ impl EvmForgeBuilder<'_> {
     ) -> ForgeValue {
         let t = self.i256_limbs(then_val);
         let e = self.i256_limbs(else_val);
-        let limbs = std::array::from_fn(|i| self.ir_select(cond, t[i], e[i]));
+        let limbs = std::array::from_fn(|i| {
+            if t[i] == e[i]
+                || (self.ir_const_i64(t[i]).is_some()
+                    && self.ir_const_i64(t[i]) == self.ir_const_i64(e[i]))
+            {
+                t[i]
+            } else {
+                self.ir_select(cond, t[i], e[i])
+            }
+        });
         self.push_value(ValueRepr::I256 { limbs, known_const: None })
     }
 
@@ -421,9 +549,19 @@ impl EvmForgeBuilder<'_> {
                         _ => unreachable!(),
                     };
                 }
-                let hi12 = self.ir_binary(BinaryOp::Bor, a[1], a[2]);
-                let hi = self.ir_binary(BinaryOp::Bor, hi12, a[3]);
+                let a_n = self.i256_nonzero_limbs(a);
                 let k_ir = self.ir_iconst(IrType::I64, k as i64);
+                if a_n <= 1 {
+                    let ir_cc = match norm_cond {
+                        IntCC::UnsignedLessThan => forge_ir::IntCC::Ult,
+                        IntCC::UnsignedLessThanOrEqual => forge_ir::IntCC::Ule,
+                        IntCC::UnsignedGreaterThan => forge_ir::IntCC::Ugt,
+                        IntCC::UnsignedGreaterThanOrEqual => forge_ir::IntCC::Uge,
+                        _ => unreachable!(),
+                    };
+                    return self.ir_icmp(ir_cc, a[0], k_ir);
+                }
+                let hi = self.or_all_4([zero, a[1], a[2], a[3]]);
                 return match norm_cond {
                     IntCC::UnsignedLessThan => {
                         let hi_zero = self.ir_icmp(forge_ir::IntCC::Eq, hi, zero);
@@ -452,17 +590,53 @@ impl EvmForgeBuilder<'_> {
 
         let a = self.i256_limbs(lhs);
         let b = self.i256_limbs(rhs);
+        let a_n = self.i256_nonzero_limbs(a);
+        let b_n = self.i256_nonzero_limbs(b);
+        if a_n <= 1 && b_n <= 1 {
+            // Both values are non-negative u64s (sign bit a[3] = b[3] = 0), so signed == unsigned.
+            let ir_cc = match cond {
+                IntCC::Equal => forge_ir::IntCC::Eq,
+                IntCC::NotEqual => forge_ir::IntCC::Ne,
+                IntCC::UnsignedLessThan | IntCC::SignedLessThan => forge_ir::IntCC::Ult,
+                IntCC::UnsignedLessThanOrEqual | IntCC::SignedLessThanOrEqual => {
+                    forge_ir::IntCC::Ule
+                }
+                IntCC::UnsignedGreaterThan | IntCC::SignedGreaterThan => forge_ir::IntCC::Ugt,
+                IntCC::UnsignedGreaterThanOrEqual | IntCC::SignedGreaterThanOrEqual => {
+                    forge_ir::IntCC::Uge
+                }
+            };
+            return self.ir_icmp(ir_cc, a[0], b[0]);
+        }
         match cond {
             IntCC::Equal | IntCC::NotEqual => {
-                let d0 = self.ir_binary(BinaryOp::Bxor, a[0], b[0]);
-                let d1 = self.ir_binary(BinaryOp::Bxor, a[1], b[1]);
-                let d2 = self.ir_binary(BinaryOp::Bxor, a[2], b[2]);
-                let d3 = self.ir_binary(BinaryOp::Bxor, a[3], b[3]);
-                let any = self.or_all_4([d0, d1, d2, d3]);
                 let zero = self.ir_iconst(IrType::I64, 0);
+                let mut diff: Option<IrValue> = None;
+                for i in 0..4 {
+                    if a[i] == b[i] {
+                        continue;
+                    }
+                    let d = if self.is_ir_zero_i64(a[i]) {
+                        if self.is_ir_zero_i64(b[i]) {
+                            continue;
+                        }
+                        b[i]
+                    } else if self.is_ir_zero_i64(b[i]) {
+                        a[i]
+                    } else {
+                        self.ir_binary(BinaryOp::Bxor, a[i], b[i])
+                    };
+                    diff = Some(match diff {
+                        None => d,
+                        Some(acc) => self.ir_binary(BinaryOp::Bor, acc, d),
+                    });
+                }
                 let ir_cc =
                     if cond == IntCC::Equal { forge_ir::IntCC::Eq } else { forge_ir::IntCC::Ne };
-                self.ir_icmp(ir_cc, any, zero)
+                match diff {
+                    None => self.ir_iconst(IrType::I8, i64::from(cond == IntCC::Equal)),
+                    Some(any) => self.ir_icmp(ir_cc, any, zero),
+                }
             }
             IntCC::UnsignedLessThan => self.i256_lt(a, b, false),
             IntCC::UnsignedGreaterThan => self.i256_lt(b, a, false),
@@ -488,13 +662,29 @@ impl EvmForgeBuilder<'_> {
     }
 
     fn or_all_4(&mut self, v: [IrValue; 4]) -> IrValue {
-        let v01 = self.ir_binary(BinaryOp::Bor, v[0], v[1]);
-        let v23 = self.ir_binary(BinaryOp::Bor, v[2], v[3]);
-        self.ir_binary(BinaryOp::Bor, v01, v23)
+        let mut acc: Option<IrValue> = None;
+        for limb in v {
+            if self.is_ir_zero_i64(limb) {
+                continue;
+            }
+            acc = Some(match acc {
+                None => limb,
+                Some(prev) => self.ir_binary(BinaryOp::Bor, prev, limb),
+            });
+        }
+        acc.unwrap_or_else(|| self.ir_iconst(IrType::I64, 0))
     }
 
     fn i256_lt(&mut self, a: [IrValue; 4], b: [IrValue; 4], signed: bool) -> IrValue {
+        let a_n = self.i256_nonzero_limbs(a);
+        let b_n = self.i256_nonzero_limbs(b);
+        if a_n <= 1 && b_n <= 1 {
+            return self.ir_icmp(forge_ir::IntCC::Ult, a[0], b[0]);
+        }
         let lo_lt = self.u128_ult((a[0], a[1]), (b[0], b[1]));
+        if a_n <= 2 && b_n <= 2 {
+            return lo_lt;
+        }
         if !signed {
             let hi_lt = self.u128_ult((a[2], a[3]), (b[2], b[3]));
             let d2 = self.ir_binary(BinaryOp::Bxor, a[2], b[2]);

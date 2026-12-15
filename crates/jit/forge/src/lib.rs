@@ -35,6 +35,7 @@ pub use jit_loader::{JitMemoryUsage, LoadedJitModule, jit_memory_usage, link_jit
 pub use types::{ForgeBlock, ForgeFunc, ForgeInst, ForgeStackSlot, ForgeType, ForgeValue};
 
 pub(crate) type FxHashMap<K, V> = alloy_primitives::map::HashMap<K, V, FxBuildHasher>;
+pub(crate) type FxHashSet<T> = alloy_primitives::map::HashSet<T, FxBuildHasher>;
 
 /// The Forge-based EVM bytecode compiler backend.
 #[derive(Debug)]
