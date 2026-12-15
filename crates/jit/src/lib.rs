@@ -15,6 +15,13 @@ pub use evm2_jit_backend::*;
 #[doc(inline)]
 pub use evm2_jit_context::*;
 
+#[cfg(feature = "forge")]
+#[doc(inline)]
+pub use evm2_jit_forge as forge;
+#[cfg(feature = "forge")]
+#[doc(no_inline)]
+pub use forge::EvmForgeBackend;
+
 #[cfg(feature = "llvm")]
 #[doc(inline)]
 pub use evm2_jit_llvm as llvm;

@@ -20,8 +20,6 @@ use crate::{
 use alloy_primitives::Bytes;
 use crossbeam_channel as chan;
 use rayon::{ThreadPool, ThreadPoolBuilder};
-#[cfg(feature = "llvm")]
-use std::{cell::RefCell, time::Instant};
 use std::{
     sync::{
         Arc,
@@ -31,16 +29,28 @@ use std::{
     time::Duration,
 };
 
+#[cfg(any(feature = "llvm", feature = "forge"))]
+use crate::{
+    EvmCompiler,
+    runtime::{
+        config::JitMode,
+        storage::{BackendSelection, ResolvedBackend},
+    },
+};
+#[cfg(any(feature = "llvm", feature = "forge"))]
+use evm2_jit_backend::Backend;
+#[cfg(any(feature = "llvm", feature = "forge"))]
+use std::{cell::RefCell, path::PathBuf, time::Instant};
+
 #[cfg(feature = "llvm")]
 use crate::{
-    EvmCompiler, EvmLlvmBackend,
+    EvmLlvmBackend,
     llvm::{JitDylibGuard, orc::ResourceTracker},
-    runtime::config::JitMode,
 };
 
-#[cfg(all(feature = "llvm", unix))]
+#[cfg(all(any(feature = "llvm", feature = "forge"), unix))]
 type OutOfProcessHelper = Option<Arc<super::out_of_process::HelperProcess>>;
-#[cfg(not(all(feature = "llvm", unix)))]
+#[cfg(not(all(any(feature = "llvm", feature = "forge"), unix)))]
 type OutOfProcessHelper = ();
 
 /// Notifier for synchronous compilation requests.
@@ -75,7 +85,7 @@ impl SyncNotifier {
 
 /// A compilation job sent from the backend to a worker.
 #[derive(derive_more::Debug)]
-#[cfg_attr(not(feature = "llvm"), allow(dead_code))]
+#[cfg_attr(not(any(feature = "llvm", feature = "forge")), allow(dead_code))]
 pub(crate) struct CompileJob {
     /// Whether this job compiles JIT or AOT output.
     pub(crate) kind: CompilationKind,
@@ -116,7 +126,7 @@ pub(crate) struct WorkerResult {
 }
 
 /// Successful compilation output.
-#[cfg_attr(not(feature = "llvm"), allow(dead_code))]
+#[cfg_attr(not(any(feature = "llvm", feature = "forge")), allow(dead_code))]
 pub(crate) enum WorkerSuccess {
     /// JIT compilation produced an in-memory function pointer.
     Jit(JitSuccess),
@@ -130,13 +140,13 @@ pub(crate) enum WorkerSuccess {
 pub(crate) struct JitSuccess {
     /// The compiled function pointer.
     pub(crate) func: EvmCompilerFn,
-    /// Owns the JIT machine code via an ORCv2 `ResourceTracker`.
+    /// Owns the JIT machine code backing allocation.
     /// Dropping this frees the compiled code.
     pub(crate) backing: Arc<JitCodeBacking>,
 }
 
 /// Successful AOT compilation output.
-#[cfg_attr(not(feature = "llvm"), allow(dead_code))]
+#[cfg_attr(not(any(feature = "llvm", feature = "forge")), allow(dead_code))]
 pub(crate) struct JitObjectSuccess {
     /// The symbol name in the object file.
     pub(crate) symbol_name: String,
@@ -155,39 +165,41 @@ pub(crate) struct AotSuccess {
     pub(crate) bytecode_len: usize,
 }
 
-/// Owns JIT-compiled machine code via an ORCv2 `ResourceTracker` and a
-/// [`JitDylibGuard`].
+/// Owns JIT-compiled machine code backing allocations for either backend.
 ///
-/// The tracker provides per-entry code removal: dropping it calls
-/// `tracker.remove()` which frees this entry's machine code.
-/// The guard keeps the owning `JITDylib` alive — it won't be cleared
-/// or recycled until all guards are dropped.
-///
-/// This enables true per-entry eviction: removing a `CompiledProgram`
-/// from the resident map reclaims its machine code once all callers
-/// release their `Arc<CompiledProgram>` handles.
-pub(crate) struct JitCodeBacking {
-    /// The tracker that owns this entry's machine code.
-    /// Must be dropped (after `remove()`) BEFORE `_jd_guard` to ensure
-    /// the JITDylib is still valid when we remove resources from it.
+/// Removing a `CompiledProgram` from the resident map drops this handle and reclaims its machine
+/// code once all callers release their `Arc<CompiledProgram>` references.
+pub(crate) enum JitCodeBacking {
     #[cfg(feature = "llvm")]
-    tracker: Option<ResourceTracker>,
-    /// Keeps the owning JITDylib alive. Dropped after `tracker`.
-    #[cfg(feature = "llvm")]
-    _jd_guard: Arc<JitDylibGuard>,
+    Llvm {
+        /// The tracker that owns this entry's machine code.
+        /// Must be dropped (after `remove()`) BEFORE `_jd_guard` to ensure
+        /// the JITDylib is still valid when we remove resources from it.
+        tracker: Option<ResourceTracker>,
+        /// Keeps the owning JITDylib alive. Dropped after `tracker`.
+        _jd_guard: Arc<JitDylibGuard>,
+    },
+    #[cfg(feature = "forge")]
+    Forge(#[allow(dead_code)] Arc<crate::forge::LoadedJitModule>),
 }
 
 impl JitCodeBacking {
     #[cfg(feature = "llvm")]
-    pub(crate) const fn new(tracker: ResourceTracker, jd_guard: Arc<JitDylibGuard>) -> Self {
-        Self { tracker: Some(tracker), _jd_guard: jd_guard }
+    pub(crate) const fn llvm(tracker: ResourceTracker, jd_guard: Arc<JitDylibGuard>) -> Self {
+        Self::Llvm { tracker: Some(tracker), _jd_guard: jd_guard }
+    }
+
+    #[cfg(feature = "forge")]
+    pub(crate) const fn forge(module: Arc<crate::forge::LoadedJitModule>) -> Self {
+        Self::Forge(module)
     }
 }
 
 #[cfg(feature = "llvm")]
 impl Drop for JitCodeBacking {
     fn drop(&mut self) {
-        if let Some(tracker) = self.tracker.take()
+        if let Self::Llvm { tracker, .. } = self
+            && let Some(tracker) = tracker.take()
             && let Err(e) = tracker.remove()
         {
             warn!("failed to remove JIT code: {e}");
@@ -350,7 +362,7 @@ impl Drop for WorkerPool {
     }
 }
 
-#[cfg(all(feature = "llvm", unix))]
+#[cfg(all(any(feature = "llvm", feature = "forge"), unix))]
 fn create_out_of_process_helper(
     config: &RuntimeConfig,
     stats: Arc<RuntimeStats>,
@@ -359,53 +371,53 @@ fn create_out_of_process_helper(
         .then(|| Arc::new(super::out_of_process::HelperProcess::new(stats)))
 }
 
-#[cfg(not(all(feature = "llvm", unix)))]
+#[cfg(not(all(any(feature = "llvm", feature = "forge"), unix)))]
 fn create_out_of_process_helper(
     _config: &RuntimeConfig,
     _stats: Arc<RuntimeStats>,
 ) -> OutOfProcessHelper {
 }
 
-#[cfg(all(feature = "llvm", unix))]
+#[cfg(all(any(feature = "llvm", feature = "forge"), unix))]
 fn cancel_out_of_process_helper(helper: &OutOfProcessHelper) {
     if let Some(helper) = helper {
         helper.cancel_in_flight();
     }
 }
 
-#[cfg(not(all(feature = "llvm", unix)))]
+#[cfg(not(all(any(feature = "llvm", feature = "forge"), unix)))]
 fn cancel_out_of_process_helper(_helper: &OutOfProcessHelper) {}
 
-#[cfg(all(feature = "llvm", unix))]
+#[cfg(all(any(feature = "llvm", feature = "forge"), unix))]
 fn pause_out_of_process_helper(helper: &OutOfProcessHelper) {
     if let Some(helper) = helper {
         helper.pause();
     }
 }
 
-#[cfg(not(all(feature = "llvm", unix)))]
+#[cfg(not(all(any(feature = "llvm", feature = "forge"), unix)))]
 fn pause_out_of_process_helper(_helper: &OutOfProcessHelper) {}
 
-#[cfg(all(feature = "llvm", unix))]
+#[cfg(all(any(feature = "llvm", feature = "forge"), unix))]
 fn resume_out_of_process_helper(helper: &OutOfProcessHelper) {
     if let Some(helper) = helper {
         helper.resume();
     }
 }
 
-#[cfg(not(all(feature = "llvm", unix)))]
+#[cfg(not(all(any(feature = "llvm", feature = "forge"), unix)))]
 fn resume_out_of_process_helper(_helper: &OutOfProcessHelper) {}
 
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 fn clear_thread_local_compilers() {
     JIT_COMPILER.with_borrow_mut(Option::take);
     AOT_COMPILER.with_borrow_mut(Option::take);
 }
 
-#[cfg(not(feature = "llvm"))]
+#[cfg(not(any(feature = "llvm", feature = "forge")))]
 fn clear_thread_local_compilers() {}
 
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 fn compile_job(
     job: CompileJob,
     config: &RuntimeConfig,
@@ -423,7 +435,7 @@ fn compile_job(
     }
 }
 
-#[cfg(all(feature = "llvm", unix))]
+#[cfg(all(any(feature = "llvm", feature = "forge"), unix))]
 fn compile_out_of_process_job(
     job: CompileJob,
     config: &RuntimeConfig,
@@ -433,7 +445,7 @@ fn compile_out_of_process_job(
     super::out_of_process::compile_job(job, config, &helper)
 }
 
-#[cfg(all(feature = "llvm", not(unix)))]
+#[cfg(all(any(feature = "llvm", feature = "forge"), not(unix)))]
 fn compile_out_of_process_job(
     job: CompileJob,
     _config: &RuntimeConfig,
@@ -451,7 +463,7 @@ fn compile_out_of_process_job(
     }
 }
 
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CompilerTarget {
     Jit,
@@ -459,14 +471,134 @@ pub(super) enum CompilerTarget {
     Aot,
 }
 
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 impl CompilerTarget {
     const fn is_aot_backend(self) -> bool {
         matches!(self, Self::JitObject | Self::Aot)
     }
 }
 
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
+pub(super) enum ActiveCompiler {
+    #[cfg(feature = "llvm")]
+    Llvm(EvmCompiler<EvmLlvmBackend>),
+    #[cfg(feature = "forge")]
+    Forge(EvmCompiler<crate::EvmForgeBackend>),
+}
+
+#[cfg(any(feature = "llvm", feature = "forge"))]
+impl ActiveCompiler {
+    fn set_dump_to(&mut self, dir: Option<PathBuf>) {
+        match self {
+            #[cfg(feature = "llvm")]
+            Self::Llvm(c) => c.set_dump_to(dir),
+            #[cfg(feature = "forge")]
+            Self::Forge(c) => c.set_dump_to(dir),
+        }
+    }
+
+    fn set_opt_level(&mut self, opt_level: OptimizationLevel) {
+        match self {
+            #[cfg(feature = "llvm")]
+            Self::Llvm(c) => c.set_opt_level(opt_level),
+            #[cfg(feature = "forge")]
+            Self::Forge(c) => c.set_opt_level(opt_level),
+        }
+    }
+
+    fn take_timings(&mut self) -> CompileTimings {
+        match self {
+            #[cfg(feature = "llvm")]
+            Self::Llvm(c) => c.take_timings(),
+            #[cfg(feature = "forge")]
+            Self::Forge(c) => c.take_timings(),
+        }
+    }
+
+    fn clear_ir(&mut self) -> eyre::Result<()> {
+        match self {
+            #[cfg(feature = "llvm")]
+            Self::Llvm(c) => c.clear_ir(),
+            #[cfg(feature = "forge")]
+            Self::Forge(c) => c.clear_ir(),
+        }
+    }
+
+    const fn builtin_symbol_suffix(&self) -> Option<usize> {
+        match self {
+            #[cfg(feature = "llvm")]
+            Self::Llvm(c) => c.builtin_symbol_suffix(),
+            #[cfg(feature = "forge")]
+            Self::Forge(c) => c.builtin_symbol_suffix(),
+        }
+    }
+
+    fn compile_jit(&mut self, job: &CompileJob) -> Result<WorkerSuccess, String> {
+        match self {
+            #[cfg(feature = "llvm")]
+            Self::Llvm(compiler) => {
+                let result =
+                    unsafe { compiler.jit(&job.symbol_name, &job.bytecode[..], job.key.spec_id) };
+                match result {
+                    Ok(func) => {
+                        let jd_guard = compiler.backend_mut().jit_dylib_guard();
+                        debug!("JIT compilation succeeded");
+                        let tracker = compiler
+                            .backend_mut()
+                            .take_last_resource_tracker()
+                            .expect("no ResourceTracker after JIT");
+                        let backing = Arc::new(JitCodeBacking::llvm(tracker, jd_guard));
+                        Ok(WorkerSuccess::Jit(JitSuccess { func, backing }))
+                    }
+                    Err(err) => {
+                        warn!(%err, "JIT compilation failed");
+                        Err(format!("{err}"))
+                    }
+                }
+            }
+            #[cfg(feature = "forge")]
+            Self::Forge(compiler) => {
+                let result =
+                    unsafe { compiler.jit(&job.symbol_name, &job.bytecode[..], job.key.spec_id) };
+                match result {
+                    Ok(func) => {
+                        debug!("Forge JIT compilation succeeded");
+                        let module = compiler
+                            .backend_mut()
+                            .take_last_loaded_module()
+                            .expect("no LoadedJitModule after Forge JIT");
+                        let backing = Arc::new(JitCodeBacking::forge(module));
+                        Ok(WorkerSuccess::Jit(JitSuccess { func, backing }))
+                    }
+                    Err(err) => {
+                        warn!(%err, "Forge JIT compilation failed");
+                        Err(format!("{err}"))
+                    }
+                }
+            }
+        }
+    }
+
+    fn compile_object(&mut self, job: &CompileJob) -> Result<Vec<u8>, String> {
+        match self {
+            #[cfg(feature = "llvm")]
+            Self::Llvm(compiler) => compile_object_with(job, compiler),
+            #[cfg(feature = "forge")]
+            Self::Forge(compiler) => compile_object_with(job, compiler),
+        }
+    }
+
+    const fn is_llvm(&self) -> bool {
+        match self {
+            #[cfg(feature = "llvm")]
+            Self::Llvm(_) => true,
+            #[cfg(feature = "forge")]
+            Self::Forge(_) => false,
+        }
+    }
+}
+
+#[cfg(any(feature = "llvm", feature = "forge"))]
 pub(super) fn compile_with_state(
     mut job: CompileJob,
     config: &RuntimeConfig,
@@ -506,7 +638,7 @@ pub(super) fn compile_with_state(
     }
 }
 
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 fn compile_with_state_inner(
     job: CompileJob,
     config: &RuntimeConfig,
@@ -533,7 +665,7 @@ fn compile_with_state_inner(
         match CompilerState::new(config, target) {
             Ok(s) => *state_slot = Some(s),
             Err(e) => {
-                error!(error = %e, "failed to create LLVM backend");
+                error!(error = %e, "failed to create compiler backend");
                 return WorkerResult {
                     key: job.key,
                     outcome: Err(e),
@@ -561,7 +693,7 @@ fn compile_with_state_inner(
     compiler.set_opt_level(job.opt_level);
 
     let outcome = match target {
-        CompilerTarget::Jit => compile_jit_artifact(&job, compiler),
+        CompilerTarget::Jit => compiler.compile_jit(&job),
         CompilerTarget::JitObject => compile_jit_object_artifact(&job, compiler),
         CompilerTarget::Aot => compile_aot_artifact(&job, compiler),
     };
@@ -575,11 +707,17 @@ fn compile_with_state_inner(
     if config.tuning.compiler_recycle_threshold > 0
         && state.compilations_since_recycle >= config.tuning.compiler_recycle_threshold
     {
+        let was_llvm = state.compiler.is_llvm();
         debug!(compilations_since_recycle = state.compilations_since_recycle, "recycling compiler");
         match CompilerState::new(config, target) {
             Ok(new_state) => {
                 *state_slot = Some(new_state);
-                evm2_jit_llvm::global_gc();
+                #[cfg(feature = "llvm")]
+                if was_llvm {
+                    evm2_jit_llvm::global_gc();
+                }
+                #[cfg(not(feature = "llvm"))]
+                let _ = was_llvm;
             }
             Err(e) => {
                 error!(error = %e, "failed to recreate compiler");
@@ -600,18 +738,18 @@ fn compile_with_state_inner(
     }
 }
 
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 pub(super) struct CompilerState {
-    compiler: EvmCompiler<EvmLlvmBackend>,
+    compiler: ActiveCompiler,
     compilations_since_recycle: usize,
     profile: CompilerProfile,
 }
 
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 impl CompilerState {
     fn new(config: &RuntimeConfig, target: CompilerTarget) -> Result<Self, String> {
         Ok(Self {
-            compiler: create_compiler(config, target.is_aot_backend())?,
+            compiler: create_active_compiler(config, target.is_aot_backend())?,
             compilations_since_recycle: 0,
             profile: CompilerProfile::new(config, target),
         })
@@ -619,7 +757,7 @@ impl CompilerState {
 }
 
 /// Worker threads can serve different backends; never reuse a compiler across ABI/gas profiles.
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 #[derive(PartialEq, Eq)]
 struct CompilerProfile {
     host_type: std::any::TypeId,
@@ -633,10 +771,11 @@ struct CompilerProfile {
     single_error: bool,
     no_dedup: bool,
     no_dse: bool,
+    backend: BackendSelection,
     target: CompilerTarget,
 }
 
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 impl CompilerProfile {
     fn new(config: &RuntimeConfig, target: CompilerTarget) -> Self {
         Self {
@@ -655,24 +794,24 @@ impl CompilerProfile {
             single_error: config.single_error,
             no_dedup: config.no_dedup,
             no_dse: config.no_dse,
+            backend: config.backend.effective_artifact_backend(),
             target,
         }
     }
 }
 
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 thread_local! {
     static JIT_COMPILER: RefCell<Option<CompilerState>> = const { RefCell::new(None) };
     static AOT_COMPILER: RefCell<Option<CompilerState>> = const { RefCell::new(None) };
 }
 
-#[cfg(feature = "llvm")]
-pub(super) fn create_compiler(
+#[cfg(any(feature = "llvm", feature = "forge"))]
+fn configure_compiler<B: Backend>(
+    compiler: &mut EvmCompiler<B>,
     config: &RuntimeConfig,
     aot: bool,
-) -> Result<EvmCompiler<EvmLlvmBackend>, String> {
-    let backend = EvmLlvmBackend::new(aot).map_err(|e| e.to_string())?;
-    let mut compiler = EvmCompiler::new(backend);
+) {
     compiler.set_opt_level(if aot {
         config.tuning.aot_opt_level
     } else {
@@ -698,38 +837,37 @@ pub(super) fn create_compiler(
     if let Some(opcodes) = &config.host.opcodes {
         compiler.set_opcode_view((*opcodes.view).clone());
     }
-    Ok(compiler)
 }
 
-#[cfg(feature = "llvm")]
-fn compile_jit_artifact(
-    job: &CompileJob,
-    compiler: &mut EvmCompiler<EvmLlvmBackend>,
-) -> Result<WorkerSuccess, String> {
-    let result = unsafe { compiler.jit(&job.symbol_name, &job.bytecode[..], job.key.spec_id) };
-    match result {
-        Ok(func) => {
-            let jd_guard = compiler.backend_mut().jit_dylib_guard();
-            debug!("JIT compilation succeeded");
-            let tracker = compiler
-                .backend_mut()
-                .take_last_resource_tracker()
-                .expect("no ResourceTracker after JIT");
-            let backing = Arc::new(JitCodeBacking::new(tracker, jd_guard));
-            Ok(WorkerSuccess::Jit(JitSuccess { func, backing }))
+#[cfg(any(feature = "llvm", feature = "forge"))]
+pub(super) fn create_active_compiler(
+    config: &RuntimeConfig,
+    aot: bool,
+) -> Result<ActiveCompiler, String> {
+    let resolved = config.backend.resolve().map_err(|e| e.to_string())?;
+    match resolved {
+        #[cfg(feature = "llvm")]
+        ResolvedBackend::Llvm => {
+            let backend = EvmLlvmBackend::new(aot).map_err(|e| e.to_string())?;
+            let mut compiler = EvmCompiler::new(backend);
+            configure_compiler(&mut compiler, config, aot);
+            Ok(ActiveCompiler::Llvm(compiler))
         }
-        Err(err) => {
-            warn!(%err, "JIT compilation failed");
-            Err(format!("{err}"))
+        #[cfg(feature = "forge")]
+        ResolvedBackend::Forge => {
+            let backend = crate::EvmForgeBackend::new(aot).map_err(|e| e.to_string())?;
+            let mut compiler = EvmCompiler::new(backend);
+            configure_compiler(&mut compiler, config, aot);
+            Ok(ActiveCompiler::Forge(compiler))
         }
     }
 }
 
 /// Compiles a single bytecode to a relocatable object and returns the raw bytes.
-#[cfg(feature = "llvm")]
-fn compile_object(
+#[cfg(any(feature = "llvm", feature = "forge"))]
+fn compile_object_with<B: Backend>(
     job: &CompileJob,
-    compiler: &mut EvmCompiler<EvmLlvmBackend>,
+    compiler: &mut EvmCompiler<B>,
 ) -> Result<Vec<u8>, String> {
     compiler
         .translate(&job.symbol_name, &job.bytecode[..], job.key.spec_id)
@@ -741,12 +879,12 @@ fn compile_object(
 }
 
 /// Compiles a single bytecode to a relocatable object that the parent links as JIT code.
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 pub(super) fn compile_jit_object_artifact(
     job: &CompileJob,
-    compiler: &mut EvmCompiler<EvmLlvmBackend>,
+    compiler: &mut ActiveCompiler,
 ) -> Result<WorkerSuccess, String> {
-    let object_bytes = compile_object(job, compiler)?;
+    let object_bytes = compiler.compile_object(job)?;
     let builtin_symbols = builtin_symbol_names(compiler.builtin_symbol_suffix());
 
     debug!(
@@ -773,12 +911,12 @@ pub(super) fn builtin_symbol_names(suffix: Option<usize>) -> Vec<String> {
         .collect()
 }
 
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "forge"))]
 fn compile_aot_artifact(
     job: &CompileJob,
-    compiler: &mut EvmCompiler<EvmLlvmBackend>,
+    compiler: &mut ActiveCompiler,
 ) -> Result<WorkerSuccess, String> {
-    let object_bytes = compile_object(job, compiler)?;
+    let object_bytes = compiler.compile_object(job)?;
 
     debug!(
         bytecode_len = job.bytecode.len(),
@@ -793,7 +931,7 @@ fn compile_aot_artifact(
     }))
 }
 
-#[cfg(not(feature = "llvm"))]
+#[cfg(not(any(feature = "llvm", feature = "forge")))]
 fn compile_job(
     job: CompileJob,
     _config: &RuntimeConfig,
@@ -811,7 +949,7 @@ fn compile_job(
 
     WorkerResult {
         key,
-        outcome: Err("LLVM backend not available".into()),
+        outcome: Err("JIT backend not available".into()),
         kind,
         sync_notifier,
         generation,

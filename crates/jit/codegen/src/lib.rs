@@ -11,6 +11,7 @@ use evm2_jit_context::*;
 
 mod bytecode;
 pub use bytecode::*;
+pub use evm2_jit_backend::Backend;
 
 mod compiler;
 pub use compiler::{CompileTimings, EvmCompiler, HostLayout};

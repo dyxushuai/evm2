@@ -1,5 +1,6 @@
 //! Runtime statistics.
 
+use crate::runtime::backend::jit_memory_totals;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Atomic counters for runtime observability.
@@ -146,12 +147,7 @@ impl RuntimeStatsSnapshot {
 
 impl RuntimeStats {
     pub(crate) fn snapshot(&self, gauges: RuntimeStatsGauges) -> RuntimeStatsSnapshot {
-        #[cfg(feature = "llvm")]
-        let (jit_code_bytes, jit_data_bytes) = crate::llvm::jit_memory_usage()
-            .map(|u| (u.code_bytes as u64, u.data_bytes as u64))
-            .unwrap_or((0, 0));
-        #[cfg(not(feature = "llvm"))]
-        let (jit_code_bytes, jit_data_bytes) = (0, 0);
+        let (jit_code_bytes, jit_data_bytes) = jit_memory_totals();
 
         let dispatched = self.compilations_dispatched.load(Ordering::Relaxed);
         let succeeded = self.compilations_succeeded.load(Ordering::Relaxed);

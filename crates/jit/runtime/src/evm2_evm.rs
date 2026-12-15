@@ -117,11 +117,11 @@ mod tests {
         interpreter::{MessageExt, MessageKind, op},
     };
 
-    #[cfg(feature = "llvm")]
+    #[cfg(any(feature = "llvm", feature = "forge"))]
     use crate::runtime::LookupRequest;
-    #[cfg(feature = "llvm")]
+    #[cfg(any(feature = "llvm", feature = "forge"))]
     use alloy_primitives::{Address, hex};
-    #[cfg(feature = "llvm")]
+    #[cfg(any(feature = "llvm", feature = "forge"))]
     use evm2::{
         EvmFeatures, ExecutionConfig, Version,
         constants::CALL_DEPTH_LIMIT,
@@ -132,18 +132,18 @@ mod tests {
         version::GasId,
     };
 
-    #[cfg(feature = "llvm")]
+    #[cfg(any(feature = "llvm", feature = "forge"))]
     const BYTECODE_RET42: &[u8] =
         &[op::PUSH1, 0x42, op::PUSH0, op::MSTORE, op::PUSH1, 0x20, op::PUSH0, op::RETURN];
 
-    #[cfg(feature = "llvm")]
+    #[cfg(any(feature = "llvm", feature = "forge"))]
     pub(super) fn blocking_backend() -> JitBackend {
         JitBackend::new(RuntimeConfig { enabled: true, blocking: true, ..RuntimeConfig::default() })
             .unwrap()
     }
 
     /// Runs `code` under `version` over `spec`, returning the stop reason, output, and gas spent.
-    #[cfg(feature = "llvm")]
+    #[cfg(any(feature = "llvm", feature = "forge"))]
     fn run_with_version(
         spec: SpecId,
         version: Version,
@@ -181,13 +181,13 @@ mod tests {
         (stop, Bytes::copy_from_slice(interpreter.output()), interpreter.gas().spent())
     }
 
-    #[cfg(feature = "llvm")]
+    #[cfg(any(feature = "llvm", feature = "forge"))]
     fn push20(code: &mut Vec<u8>, address: Address) {
         code.push(op::PUSH20);
         code.extend_from_slice(address.as_slice());
     }
 
-    #[cfg(feature = "llvm")]
+    #[cfg(any(feature = "llvm", feature = "forge"))]
     fn staticcall_gas_leaf_code() -> Vec<u8> {
         let mut code = Vec::with_capacity(60_005);
         for _ in 0..12_000 {
@@ -197,7 +197,7 @@ mod tests {
         code
     }
 
-    #[cfg(feature = "llvm")]
+    #[cfg(any(feature = "llvm", feature = "forge"))]
     fn staticcall_loop_code(leaf: Address) -> Vec<u8> {
         let mut code = vec![
             op::JUMPDEST,
@@ -256,7 +256,7 @@ mod tests {
         code
     }
 
-    #[cfg(feature = "llvm")]
+    #[cfg(any(feature = "llvm", feature = "forge"))]
     fn dynamic_call_outer_code() -> Vec<u8> {
         vec![
             op::PUSH1,
@@ -337,7 +337,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "llvm")]
+    #[cfg(any(feature = "llvm", feature = "forge"))]
     fn gas_above_i64_max_falls_back_to_interpreter() {
         let message = MessageExt {
             gas_limit: i64::MAX as u64 + 1,
@@ -359,7 +359,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "llvm")]
+    #[cfg(any(feature = "llvm", feature = "forge"))]
     fn rejected_gas_schedule_counts_fallback() {
         let spec = SpecId::CANCUN;
         let mut version = Version::new(spec);
@@ -399,7 +399,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "llvm")]
+    #[cfg(any(feature = "llvm", feature = "forge"))]
     fn compiled_call_executes_message() {
         let target = Address::repeat_byte(0x22);
         let caller = Address::repeat_byte(0x11);
@@ -451,7 +451,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "llvm")]
+    #[cfg(any(feature = "llvm", feature = "forge"))]
     fn compiled_create_executes_message() {
         let creator = Address::repeat_byte(0x33);
         let mut database = InMemoryDB::default();
@@ -508,7 +508,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "llvm")]
+    #[cfg(any(feature = "llvm", feature = "forge"))]
     fn compiled_staticcall_zeros_child_callvalue() {
         let caller = Address::repeat_byte(0x11);
         let target = Address::with_last_byte(0x68);
@@ -568,7 +568,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "llvm")]
+    #[cfg(any(feature = "llvm", feature = "forge"))]
     fn compiled_staticcall_child_callvalue_does_not_transfer() {
         let caller = Address::repeat_byte(0x11);
         let child = Address::with_last_byte(0x68);
@@ -637,7 +637,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "llvm")]
+    #[cfg(any(feature = "llvm", feature = "forge"))]
     fn compiled_dynamic_call_to_staticcall_loop_matches_interpreter_gas() {
         let caller = Address::repeat_byte(0x11);
         let outer = Address::with_last_byte(0xfd);
@@ -701,7 +701,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "llvm")]
+    #[cfg(any(feature = "llvm", feature = "forge"))]
     fn compiled_precompile_dispatch_uses_original_callee() {
         use alloy_primitives::bytes;
         let sha256 = Address::with_last_byte(2);
@@ -781,7 +781,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "llvm")]
+    #[cfg(any(feature = "llvm", feature = "forge"))]
     fn compiled_difficulty_uses_active_features() {
         let block = BlockEnvExt {
             difficulty: Word::from(2),
@@ -810,7 +810,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "llvm")]
+    #[cfg(any(feature = "llvm", feature = "forge"))]
     fn section_gas_too_large_to_compile_falls_back_to_interpreter() {
         let spec = SpecId::CANCUN;
         let mut version = Version::new(spec);
@@ -851,7 +851,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "llvm")]
+    #[cfg(any(feature = "llvm", feature = "forge"))]
     fn compiled_sstore_stipend_uses_active_features() {
         let mut version = Version::new(SpecId::PETERSBURG);
         version.features.insert(EvmFeatures::EIP2200);
@@ -876,7 +876,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "llvm")]
+    #[cfg(any(feature = "llvm", feature = "forge"))]
     fn nested_root_call_and_create_depth_boundaries_match_interpreter() {
         let creator = Address::repeat_byte(0x31);
         let callee = Address::repeat_byte(0x32);
@@ -980,7 +980,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, feature = "llvm"))]
+#[cfg(all(test, any(feature = "llvm", feature = "forge")))]
 mod custom_host_tests {
     use super::{tests::blocking_backend, *};
     use crate::runtime::{HostConfig, RuntimeConfig};

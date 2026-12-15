@@ -5,7 +5,7 @@ use crate::{
     runtime::{
         config::{CompilationKind, HostConfig, HostOpcodes, RuntimeConfig},
         stats::RuntimeStats,
-        storage::RuntimeCacheKey,
+        storage::{BackendSelection, RuntimeCacheKey},
         worker::{
             CompileJob, CompilerState, CompilerTarget, JitObjectSuccess, SyncNotifier,
             WorkerResult, WorkerSuccess, compile_with_state,
@@ -525,6 +525,7 @@ struct HelperInit {
     symbol_suffix: Option<u64>,
     jit_worker_count: usize,
     compiler_recycle_threshold: usize,
+    backend: u8,
 }
 
 #[derive(SchemaWrite, SchemaRead)]
@@ -705,6 +706,7 @@ impl HelperPauseState {
 fn run_jit_helper_stdio() -> eyre::Result<()> {
     let mut stdin = BufReader::new(std::io::stdin().lock());
     let config = Arc::new(read_helper_init(&mut stdin)?);
+    config.backend.validate_explicit()?;
     let worker_count = config.tuning.jit_worker_count.max(1);
     let pool = ThreadPoolBuilder::new()
         .num_threads(worker_count)
@@ -911,6 +913,23 @@ fn default_helper_path() -> Result<PathBuf, String> {
     .clone()
 }
 
+const fn encode_backend(backend: BackendSelection) -> u8 {
+    match backend {
+        BackendSelection::Auto => 0,
+        BackendSelection::Llvm => 1,
+        BackendSelection::Forge => 2,
+    }
+}
+
+fn decode_backend(tag: u8) -> eyre::Result<BackendSelection> {
+    match tag {
+        0 => Ok(BackendSelection::Auto),
+        1 => Ok(BackendSelection::Llvm),
+        2 => Ok(BackendSelection::Forge),
+        _ => eyre::bail!("unknown backend selection tag: {tag}"),
+    }
+}
+
 fn helper_init(config: &RuntimeConfig) -> HelperInit {
     HelperInit {
         debug_assertions: config.debug_assertions,
@@ -924,6 +943,7 @@ fn helper_init(config: &RuntimeConfig) -> HelperInit {
         symbol_suffix: config.host.resolver.map(|resolver| resolver as usize as u64),
         jit_worker_count: config.tuning.jit_worker_count,
         compiler_recycle_threshold: config.tuning.compiler_recycle_threshold,
+        backend: encode_backend(config.backend.effective_artifact_backend()),
     }
 }
 
@@ -945,6 +965,7 @@ fn runtime_config_from_init(init: HelperInit) -> eyre::Result<RuntimeConfig> {
         no_dedup: init.no_dedup,
         no_dse: init.no_dse,
         gas_params: init.gas_params.map(gas_params_from_pairs).transpose()?,
+        backend: decode_backend(init.backend)?,
         ..Default::default()
     };
     config.tuning.jit_worker_count = init.jit_worker_count;
@@ -969,6 +990,7 @@ mod tests {
         let helper = runtime_config_from_init(helper_init(&config)).unwrap();
         assert_eq!(helper.host.layout, host.layout);
         assert_eq!(helper.host.opcodes.as_ref().map(|o| &*o.view), Some(&view));
+        assert_eq!(helper.backend, config.backend.effective_artifact_backend());
     }
 
     #[test]

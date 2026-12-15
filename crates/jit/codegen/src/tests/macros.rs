@@ -29,6 +29,36 @@ macro_rules! matrix_tests {
                 );
             }
         }
+
+        #[cfg(feature = "forge")]
+        mod forge {
+            use super::*;
+            #[allow(unused_imports)]
+            use similar_asserts::assert_eq;
+
+            fn run_forge(compiler: &mut EvmCompiler<evm2_jit_forge::EvmForgeBackend>) {
+                if std::env::var_os("EVM2_JIT_TEST_DUMP").is_some() {
+                    crate::tests::set_test_dump(compiler, module_path!());
+                }
+                $run(compiler);
+            }
+
+            #[test]
+            fn unopt() {
+                crate::tests::with_forge_jit_compiler(
+                    evm2_jit_backend::OptimizationLevel::None,
+                    run_forge,
+                );
+            }
+
+            #[test]
+            fn opt() {
+                crate::tests::with_forge_jit_compiler(
+                    evm2_jit_backend::OptimizationLevel::default(),
+                    run_forge,
+                );
+            }
+        }
     };
 
     ($name:ident = | $compiler:ident | $e:expr) => {

@@ -11,6 +11,7 @@ members = [
     "crates/jit/builtins",
     "crates/jit/codegen",
     "crates/jit/context",
+    "crates/jit/forge",
     "crates/jit/llvm",
     "crates/jit/runtime",
 ]
@@ -58,8 +59,15 @@ evm2-jit-build = { path = "crates/jit/build", version = "1.0.0", default-feature
 evm2-jit-builtins = { path = "crates/jit/builtins", version = "1.0.0", default-features = false }
 evm2-jit-codegen = { path = "crates/jit/codegen", version = "1.0.0", default-features = false }
 evm2-jit-context = { path = "crates/jit/context", version = "1.0.0", default-features = false }
+evm2-jit-forge = { path = "crates/jit/forge", version = "1.0.0", default-features = false }
 evm2-jit-llvm = { path = "crates/jit/llvm", version = "1.0.0", default-features = false }
 evm2-jit-runtime = { path = "crates/jit/runtime", version = "1.0.0", default-features = false }
+
+forge = { git = "https://github.com/0xtlt/forge", rev = "5f47b075872b1c0b2269c13ba94a6c47b8073d3a" }
+forge-codegen = { git = "https://github.com/0xtlt/forge", rev = "5f47b075872b1c0b2269c13ba94a6c47b8073d3a" }
+forge-ir = { git = "https://github.com/0xtlt/forge", rev = "5f47b075872b1c0b2269c13ba94a6c47b8073d3a" }
+forge-object = { git = "https://github.com/0xtlt/forge", rev = "5f47b075872b1c0b2269c13ba94a6c47b8073d3a" }
+forge-opt = { git = "https://github.com/0xtlt/forge", rev = "5f47b075872b1c0b2269c13ba94a6c47b8073d3a" }
 
 alloy-consensus = { version = "2.0.4", default-features = false }
 alloy-chains = { version = "0.2.34", default-features = false }

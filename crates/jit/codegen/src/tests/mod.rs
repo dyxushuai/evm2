@@ -71,6 +71,18 @@ pub fn with_jit_compiler<R>(
     f(&mut compiler)
 }
 
+#[cfg(feature = "forge")]
+pub fn with_forge_jit_compiler<R>(
+    opt_level: evm2_jit_backend::OptimizationLevel,
+    f: fn(&mut EvmCompiler<evm2_jit_forge::EvmForgeBackend>) -> R,
+) -> R {
+    init_tracing();
+    let mut compiler = EvmCompiler::new_forge(false).unwrap();
+    compiler.set_opt_level(opt_level);
+    compiler.set_single_error(false);
+    f(&mut compiler)
+}
+
 /// A section that falls through a `JUMPI` whose condition is zero at runtime but unknown to the
 /// analysis, so the next section is entered only by falling through.
 const FALL_THROUGH: [u8; 4] = [op::CALLVALUE, op::ISZERO, op::PUSH0, op::JUMPI];
