@@ -26,6 +26,7 @@ use std::{
 
 mod builder;
 mod jit_loader;
+mod loop_unroll;
 mod stack_promote;
 mod types;
 mod wide_int;
@@ -283,9 +284,14 @@ impl Backend for EvmForgeBackend {
         );
         if matches!(opt_level, OptLevel::O2 | OptLevel::O3) {
             stack_promote::promote_writable_loop_slots(&mut self.module, &self.writable_params);
+            if self.triple.starts_with("x86_64-") {
+                for func in self.module.bodies.iter_mut().flatten() {
+                    loop_unroll::unroll(func);
+                }
+            }
             #[cfg(debug_assertions)]
             forge_ir::verify::verify_module(&self.module)
-                .expect("stack_promote produced invalid Forge IR");
+                .expect("loop optimization produced invalid Forge IR");
         }
         Ok(())
     }
