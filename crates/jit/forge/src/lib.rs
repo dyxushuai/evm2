@@ -494,4 +494,27 @@ mod tests {
         unsafe { backend.free_all_functions().unwrap() };
         assert_eq!(jit_memory_usage().total_bytes(), before);
     }
+
+    #[test]
+    fn zero_limbs_share_a_definition_only_within_a_block() {
+        let mut backend = EvmForgeBackend::new(false).unwrap();
+        let ty = backend.type_int(256);
+        {
+            let (mut bcx, _) =
+                backend.build_function("zero_limbs", Some(ty), &[], &[], Linkage::Public).unwrap();
+            let next = bcx.create_block("next");
+            let one = bcx.iconst(ty, 1);
+            let [low, zero, mid, high] = bcx.i256_limbs(one);
+            assert_ne!(low, zero);
+            assert_eq!([mid, high], [zero; 2]);
+            bcx.br(next);
+            bcx.switch_to_block(next);
+            let result = bcx.iconst(ty, 0);
+            let limbs = bcx.i256_limbs(result);
+            assert_ne!(limbs[0], zero);
+            assert_eq!(limbs, [limbs[0]; 4]);
+            bcx.ret(&[result]);
+        }
+        backend.verify_module().unwrap();
+    }
 }

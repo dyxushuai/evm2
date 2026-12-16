@@ -31,6 +31,15 @@ impl EvmForgeBuilder<'_> {
     }
 
     pub(crate) fn ir_iconst(&mut self, ty: IrType, imm: i64) -> IrValue {
+        // Wide values often have several zero limbs. Reuse their definition within this block.
+        if ty == IrType::I64 && imm == 0 {
+            if let Some(zero) = self.state.block_zero {
+                return zero;
+            }
+            let zero = self.emit_inst1(InstData::Iconst { ty, imm }, ty);
+            self.state.block_zero = Some(zero);
+            return zero;
+        }
         self.emit_inst1(InstData::Iconst { ty, imm }, ty)
     }
 

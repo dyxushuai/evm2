@@ -25,6 +25,7 @@ struct BuilderState {
     func_id: forge_ir::FuncId,
     func: Function,
     cur_block: Option<Block>,
+    block_zero: Option<forge_ir::Value>,
     values: Vec<ValueRepr>,
     param_types: Vec<ForgeType>,
     param_ir_ranges: Vec<(usize, usize)>,
@@ -69,6 +70,7 @@ impl BuilderState {
             func_id,
             func,
             cur_block: Some(entry),
+            block_zero: None,
             values,
             param_types: params.to_vec(),
             param_ir_ranges,
@@ -203,6 +205,7 @@ impl Builder for EvmForgeBuilder<'_> {
 
     fn switch_to_block(&mut self, block: Self::BasicBlock) {
         self.state.cur_block = Some(block.0);
+        self.state.block_zero = None;
     }
 
     fn seal_block(&mut self, _block: Self::BasicBlock) {}
