@@ -12,7 +12,7 @@ use core::{
     marker::PhantomData,
     mem::MaybeUninit,
     ptr::{self, NonNull},
-    sync::atomic::{Ordering, compiler_fence},
+    sync::atomic::{self, Ordering},
 };
 pub use evm2::interpreter::{Gas, InstrStop, Memory};
 use evm2::{
@@ -263,9 +263,13 @@ impl<'ctx, 'frame, 'host, T: EvmTypesHost> EvmContext<'ctx, 'frame, 'host, T> {
     #[inline]
     pub fn refresh_memory_cache(&mut self) {
         let mem_len = self.memory().len();
-        // Keep LLVM from merging both reads into one 16-byte load: right after a resize it
-        // overlaps the 8-byte length store and stalls on store forwarding.
-        compiler_fence(Ordering::SeqCst);
+        // Keep the two loads separate. A 16-byte load overlaps the preceding 8-byte length
+        // store after a resize and stalls on store forwarding. On x86-64, AcqRel keeps the
+        // compiler barrier without the mfence that rustc_codegen_forge emits for compiler_fence.
+        #[cfg(target_arch = "x86_64")]
+        atomic::fence(Ordering::AcqRel);
+        #[cfg(not(target_arch = "x86_64"))]
+        atomic::compiler_fence(Ordering::SeqCst);
         let mem_base = self.memory_mut().as_mut_ptr();
         self.mem_base = mem_base;
         self.mem_len = mem_len;
@@ -940,6 +944,29 @@ mod tests {
             gas.add_state_gas_spilled(spill);
             interpreter.set_gas(gas);
             assert_eq!(can_run_compiled(&interpreter), expected, "{remaining} + {spill}");
+        }
+    }
+
+    #[test]
+    fn memory_cache_tracks_growth_and_reuse() {
+        let mut host = Evm::<BaseEvmTypes>::new(
+            SpecId::OSAKA,
+            BlockEnvExt::default(),
+            TxRegistry::new(),
+            EmptyDB::default(),
+            NoPrecompiles::default(),
+        );
+        let message = MessageExt { gas_limit: 100_000, ..MessageExt::default() };
+        let mut interpreter = Interpreter::<BaseEvmTypes>::new(&message);
+        interpreter.prepare_run(&mut host);
+        let mut ecx = EvmContext::from_interpreter(&mut interpreter);
+        assert_eq!(ecx.mem_len, 0);
+        for (end, expected) in [(1, 32), (32, 32), (33, 64), (8193, 8224), (64, 8224)] {
+            ecx.resize_memory(end, 0).unwrap();
+            let base = ecx.memory_mut().as_mut_ptr();
+            assert_eq!(ecx.mem_base, base);
+            assert_eq!(ecx.mem_len, expected);
+            assert_eq!(ecx.mem_len, ecx.memory().len());
         }
     }
 }

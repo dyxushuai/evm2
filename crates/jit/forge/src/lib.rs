@@ -26,6 +26,7 @@ use std::{
 
 mod builder;
 mod jit_loader;
+mod loop_unroll;
 mod stack_promote;
 mod types;
 mod wide_int;
@@ -283,9 +284,14 @@ impl Backend for EvmForgeBackend {
         );
         if matches!(opt_level, OptLevel::O2 | OptLevel::O3) {
             stack_promote::promote_writable_loop_slots(&mut self.module, &self.writable_params);
+            if self.triple.starts_with("x86_64-") {
+                for func in self.module.bodies.iter_mut().flatten() {
+                    loop_unroll::unroll(func);
+                }
+            }
             #[cfg(debug_assertions)]
             forge_ir::verify::verify_module(&self.module)
-                .expect("stack_promote produced invalid Forge IR");
+                .expect("loop optimization produced invalid Forge IR");
         }
         Ok(())
     }
@@ -493,5 +499,28 @@ mod tests {
         assert_eq!(jit_memory_usage().total_bytes(), before);
         unsafe { backend.free_all_functions().unwrap() };
         assert_eq!(jit_memory_usage().total_bytes(), before);
+    }
+
+    #[test]
+    fn zero_limbs_share_a_definition_only_within_a_block() {
+        let mut backend = EvmForgeBackend::new(false).unwrap();
+        let ty = backend.type_int(256);
+        {
+            let (mut bcx, _) =
+                backend.build_function("zero_limbs", Some(ty), &[], &[], Linkage::Public).unwrap();
+            let next = bcx.create_block("next");
+            let one = bcx.iconst(ty, 1);
+            let [low, zero, mid, high] = bcx.i256_limbs(one);
+            assert_ne!(low, zero);
+            assert_eq!([mid, high], [zero; 2]);
+            bcx.br(next);
+            bcx.switch_to_block(next);
+            let result = bcx.iconst(ty, 0);
+            let limbs = bcx.i256_limbs(result);
+            assert_ne!(limbs[0], zero);
+            assert_eq!(limbs, [limbs[0]; 4]);
+            bcx.ret(&[result]);
+        }
+        backend.verify_module().unwrap();
     }
 }
