@@ -85,7 +85,17 @@ impl Memory {
 
     #[inline]
     fn resize_to(&mut self, new_size: usize) {
-        self.data.resize(new_size, 0);
+        let len = self.data.len();
+        let Some(additional) = new_size.checked_sub(len) else { return };
+        self.data.reserve(additional);
+        // `Vec::resize` writes the last element separately. Forge then zeroes the other 31 bytes of
+        // a one-word expansion one at a time.
+        // SAFETY: `reserve` makes room for `additional` bytes after `len`, and they are zeroed
+        // before the length covers them.
+        unsafe {
+            self.data.as_mut_ptr().add(len).write_bytes(0, additional);
+            self.data.set_len(new_size);
+        }
     }
 
     /// Resizes memory to cover `offset..offset + len`.
@@ -406,6 +416,26 @@ mod tests {
         assert_eq!(gas.remaining(), 94);
         assert_eq!(gas.memory().words_num, 2);
         assert_eq!(memory.len(), 64);
+    }
+
+    #[test]
+    fn resize_zeroes_reused_and_reallocated_bytes() {
+        for start in [0, 1, 31, 32, 64] {
+            for added in [1, 15, 16, 17, 31, 32, 33, 64, 1024] {
+                for capacity in [start, start + added] {
+                    // Leave nonzero bytes in the spare capacity.
+                    let mut memory = Memory::with_capacity(capacity);
+                    memory.resize(0, capacity).unwrap();
+                    memory.data.fill(0xaa);
+                    memory.data.truncate(start);
+
+                    memory.resize(start, added).unwrap();
+                    assert_eq!(memory.len(), start + added);
+                    assert!(memory.as_slice()[..start].iter().all(|&b| b == 0xaa));
+                    assert!(memory.as_slice()[start..].iter().all(|&b| b == 0));
+                }
+            }
+        }
     }
 
     #[test]
