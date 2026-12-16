@@ -42,6 +42,328 @@ ones here with the numbers that rejected them.
   within noise), but `jit/compile` got 15-19% slower in CodSpeed and 12-18% slower locally
   (`fibonacci-calldata` 5.4 -> 6.3 ms, `eip2935` 6.2 -> 7.1 ms).
 
+## Forge wide integers
+
+At `8583e998` with Forge `5f47b075` on x86-64, we compared release builds
+using `evm2 run --jit-only --backend forge -O 2 fibonacci-calldata 100000`.
+Each result is the median change in execution time across six alternating
+baseline/candidate pairs pinned to one CPU. Each binary also passed the
+single-iteration interpreter comparison. We rejected all three changes.
+
+- Computing each borrow in `x - 1` by testing whether all lower limbs were
+  zero took 25.9% longer. The loop emitted three separate `sete` instructions.
+- Adding the high 128 bits before the low half took 11.1% less time, but
+  only 0.4% less on another CPU over ten pairs of 200,000 iterations.
+  Counter, Uniswap V2 Pair, ERC20 Transfer and Factorial each changed by
+  less than 0.5% in the second run.
+- Combining two overflow flags with OR to compute the carry into bit 128
+  took 40.8% longer. The low half lost its fused `add`/`adc` pair.
+
+We also tried preventing x86-64 jump lowering from sinking high words that
+read a carry or borrow in Forge `c47ce81c`. On the same evm2 tree with
+block-local zero reuse and constant shift pruning, this restored two
+`sub`/`sbb` pairs in Fibonacci. It did not form a four-limb carry chain.
+Across six alternating release runs per benchmark at O2, median execution
+time fell 10.46% for Fibonacci and 4.48% for Factorial. The geometric mean
+fell only 0.68% across all 31 fixtures, below the 5% target for maintaining
+a fork. Compiled function size totaled 3,101,062 bytes vs 3,101,342 upstream.
+The pinned revision and unpatched upstream emitted identical entry-function
+assembly on all 31 fixtures.
+
+A follow-up matched the four-limb add and decrement sequences in the
+x86-64 selector. Fibonacci emitted one ADD and three ADCs, then one SUB
+and three SBBs. Its entry shrank from 598 to 520 bytes. Against unmodified
+`c47ce81c`, six alternating pairs per case reduced median execution time
+by 20.00% for Fibonacci and 8.01% for Factorial. Their geometric mean fell
+14.21%, below the 15% arithmetic target. Across 31 fixtures the geometric
+mean fell 1.19% in time, 1.27% in cycles and 1.48% in retired instructions.
+Estimated entry code totaled 3,089,728 bytes. Keep the upstream pin. This
+experiment covers a specific IR shape for addition and subtracting one,
+not general four-limb subtraction.
+
+On top of the four-limb selector, we tried emitting one register-register
+`xchg` for each two-register swap through `r11`. This replaced 66 sequences
+in 18 of 31 fixtures and saved 278 bytes across all entries. Fibonacci
+shrunk from 520 to 496 bytes, but retiring 15.50% fewer instructions cost
+7.70% more cycles. Its median time rose 4.85% in six alternating pairs.
+On another core it rose from 2,140 to 2,302 ns (+7.56%), losing all six
+pairs. The suite's geometric mean time rose 0.56%. Even the 13 unchanged
+entries showed a 0.78% increase, so the small suite-wide difference is
+inconclusive. Keep the three moves on this CPU.
+
+Enabling Forge's branching-loop allocation heuristics on optimized x86-64
+changed 22 of 31 entries, leaving Fibonacci and Factorial unchanged. Against
+the four-limb selector, the geometric mean of median time rose 0.63% while
+cycles fell 0.25% and retired instructions rose 0.05%. This gave no clear
+reason to enable the heuristics.
+
+We also tested two copies of the Fibonacci loop in synthetic bytecode.
+Each copy kept both branches and the original per-iteration gas charges.
+Alternating the roles of the two inputs removed all four register swaps
+on the four-limb selector. At 1,000 iterations the median of six paired
+runs fell from 2,171 to 1,836 ns, with entry size up from 520 to 702 bytes.
+On the pinned Forge the same experiment took 2,503 vs 2,862 ns and grew
+from 598 to 848 bytes. At 16 iterations the pinned build saved only 2.30%
+in cycles, versus 1.19% even at zero iterations. The zero-execution CLI
+cost increased 11.01% in cycles, including startup and compilation.
+This probe changes the input program. It does not establish the benefit
+of a compiler pass on unmodified contracts.
+
+## Forge loop unrolling
+
+With the original bytecode and pinned Forge `5f47b075`, we unrolled one
+small loop after stack promotion at O2 on x86-64. The second iteration
+uses the first back edge's arguments directly. Both iterations keep their
+gas and termination checks. Copies leading to the cold exits pass the
+current iteration's values as block arguments.
+
+Only Fibonacci changed assembly among 31 entries. Its code grew from 598
+to 823 bytes and zero-iteration CLI instructions rose 7.93%. Across six
+alternating pairs, its execution time fell 13.05% and instructions fell
+20.60%. The other 30 entries also ran 1.16% faster on average despite
+identical assembly, so we cannot attribute the suite's 1.56% time decrease
+to unrolling. The geometric mean of compile instructions rose 0.30%.
+
+After the other checks finished, a separate six-pair sweep on another
+core measured 2,851 vs 2,469 ns at 1,000 iterations and 7,618 vs 6,186 ns
+at 4,096. At 16 iterations, cycles fell only 1.16%. Dividing the extra
+zero-execution CLI cycles by the savings per call suggests about 233
+calls to recover the cost at 1,000 iterations on this host. This includes
+process startup and does not predict a production cache's hit rate.
+
+## Memory cache refresh on x86-64
+
+Commit `c7c65b18` separated the length and pointer loads after memory
+growth to avoid store-forwarding stalls. With rust-forge 0.2.1 compiling
+the Rust runtime, both SeqCst and Acquire compiler fences emitted an
+`mfence` in `__revmc_builtin_mresize`. An AcqRel atomic fence kept the
+scalar loads without emitting a hardware fence. LLVM emitted separate
+loads without an `mfence` both before and after this change.
+
+At O2 all 31 Forge JIT entries retained identical assembly. Across six
+alternating pairs per fixture, the geometric mean of execution time fell
+9.92% and cycles fell 8.94%. Other checks ran on separate cores during
+this sweep. After they finished, eight pairs on two cores measured 9.08%
+less time and 10.21% fewer cycles across seven Uniswap, Curve and Balancer
+fixtures. Uniswap V3 fell from 7,123 to 5,662 ns per execution. These
+measurements cover the local Rust host backend and include EVM setup
+and commit. They do not establish a speedup for LLVM builds.
+
+## Memory expansion and storage cache
+
+We compared the default rust-forge host build and its LLVM build with
+both Forge and LLVM compiling EVM bytecode at O2. All four combinations
+ran the same seven Uniswap, Curve and Balancer fixtures. Each experiment
+was compared independently with the memory-cache refresh baseline above.
+
+For a quadratic memory divisor of 512, both host compilers emitted a
+right shift after the saturating square. A separate twelve-pair test of
+512 consecutive memory expansions saved 24.85% of cycles with a Forge
+host and Forge JIT, but only 0.13% with the same host and LLVM JIT.
+The LLVM host saved 5.86% and 4.47% respectively. Across the seven
+fixtures, changes in geometric mean cycles ranged from -0.22% to +0.22%.
+The expansion test does not establish a general contract speedup.
+
+We also tried reserving eight slots on an account's first successful
+storage cache miss. Reading eight distinct slots saved 13.45–16.60% of
+cycles, while 512 reads of the same slot showed little change. Geometric
+mean cycles on the seven fixtures fell 0.45–1.04%. After one insertion
+the map held capacity for 14 entries instead of three. We kept the
+existing allocation policy to avoid that cost on sparse accounts.
+
+## Zeroing new memory
+
+The Forge host compiled `Vec::resize(_, 0)` to a 32-byte vector loop over
+all but the last byte, then stored the rest one byte at a time. A one-word
+expansion therefore took 32 single-byte stores. On Uniswap V3 that loop
+took about two thirds of the cycles in `resize_evm_cold`, which was 8.91%
+of the total. We now reserve and call `write_bytes`, which becomes `memset`.
+
+With Forge for both host and JIT, six rounds on one core alternated the
+baseline, the candidate and a copy of the baseline. Across all 31 fixtures
+the geometric mean fell 2.51% for cycles and 4.98% for instructions. The
+baseline copy moved 0.01% in cycles. Ten rounds on a second core confirmed
+SnailTracer (-14.50% cycles), Uniswap V3 (-10.89%), Balancer Vault (-4.07%)
+and Curve 3pool (-3.92%). Factorial rose 0.35-0.44% in cycles and lost all
+16 rounds. push0_proxy rose 0.99-1.41%, losing 11 of 16. With the LLVM host
+and Forge JIT, cycles across ten fixtures changed by -0.05%, against -0.21%
+for the baseline copy, so there is no measurable gain there.
+
+## Dynamic unsigned division
+
+With the memory cost change above, the seven DeFi fixtures averaged
+107,781 instructions per execution with Forge compiling both the Rust
+host and EVM bytecode. Switching only the host to LLVM reduced that to
+84,342. Switching only the JIT to LLVM reduced it to 101,091. The host
+includes the execution harness and builtins. These counts cannot all be
+attributed to generated EVM code.
+
+We tried unsigned 128-bit division when both operands fit, keeping the
+existing checked U256 division otherwise. Inlining both paths increased
+cycles by 20–26% on the LLVM host for batches of 64 full-width dividends
+with 128- or 192-bit divisors. Keeping the wide path in a separate
+function reduced that penalty to 0–2.2%. On a second core with new
+inputs, the separate function cost 4.3–6.7% on the Forge host and
+1.8–2.0% on LLVM for those cases. For 128-bit dividends and 64-bit
+divisors it saved 8.6% and 17.7% respectively. These probes used Forge JIT.
+
+We kept the separate function. Across four alternating pairs per DeFi
+fixture, the geometric mean of the median changes was as follows.
+Negative values indicate less work. Each fixture ran on one fixed core
+for all four combinations. Other cores ran concurrent checks.
+
+| Rust host | JIT | Instructions | Cycles | Elapsed time |
+| --- | --- | ---: | ---: | ---: |
+| Forge | Forge | -4.43% | -0.91% | -0.31% |
+| Forge | LLVM | -5.32% | -1.81% | -1.86% |
+| LLVM | Forge | -3.15% | -7.10% | -6.84% |
+| LLVM | LLVM | -3.77% | -4.26% | -3.20% |
+
+Eight more all-Forge pairs on different cores confirmed lower cycles
+for Curve StableSwap (-7.01%) and higher cycles for Curve Tricrypto2
+(+3.73%). Uniswap V4 moved +0.50%. Seven additional fixtures with
+Forge JIT across both hosts saved only 0.39% of instructions and 1.00%
+of cycles. The benefit depends on the frequency and width of DIV operands.
+
+## Static narrowing of unsigned division
+
+We rejected a translation peephole that traced each DIV operand back up
+to 12 instructions along fallthrough edges, stopping at control-flow
+joins. It used constant masks, shifts and bounded results to select
+64- or 128-bit division. Dynamic divisors were replaced with one when
+zero, then the result was selected back to zero. Forge emitted a native
+`divq` for the masked 64-bit probe. Both widths removed the EVM DIV
+builtin from the probe IR.
+
+On a Forge host, six alternating pairs of 32 masked divisions reduced
+median cycles by 5.57% and 5.47% for 64 and 128 bits with Forge JIT,
+and 8.88% and 13.42% with LLVM JIT. Of 31 transaction fixtures only
+BurntPix and Aggregation Router V6 triggered the peephole (nine and
+two 64-bit sites). Neither saved more than 0.01% of execution
+instructions with either JIT. Across the seven DeFi fixtures, four
+pairs of zero-iteration CLI runs changed the geometric mean instruction
+count by less than 0.01%. This includes setup and compilation.
+
+A separate instrumented run counted 948 dynamic unsigned DIV builtin
+calls across one execution of each of the seven DeFi fixtures. Both
+operands fit in 64 bits for 65 calls and in 128 bits for another 409.
+The local analysis proved neither bound at any site in these fixtures.
+Of the remaining 474 calls, 449 had a dividend wider than 128 bits and
+a divisor of at most 128 bits. Curve Tricrypto2 accounted for 235 of
+those. These counts exclude divisions already folded or lowered to shifts.
+
+## Three-limb dividends
+
+Of those 449 mixed-width calls, 448 dividends fit in three 64-bit
+limbs. After the existing 128-bit check, we pass three dividend limbs
+and two divisor limbs to the safe slice division in ruint 1.21.1 when
+the divisor is nonzero and neither operand loses any bits. The quotient
+fits in three limbs. All other cases keep checked U256 division. The
+slice function is outside ruint's stable API, so recheck it on upgrades.
+
+Against the previous 128-bit path, four alternating pairs per fixture
+gave the following geometric means of median changes across the seven
+DeFi fixtures. Each fixture used one fixed core. Other cores ran checks
+concurrently.
+
+| Rust host | JIT | Instructions | Cycles | Elapsed time |
+| --- | --- | ---: | ---: | ---: |
+| Forge | Forge | -4.28% | -2.61% | -1.39% |
+| Forge | LLVM | -4.86% | -0.10% | +0.69% |
+| LLVM | Forge | -4.20% | -3.52% | -1.95% |
+| LLVM | LLVM | -4.75% | -3.25% | -3.13% |
+
+The seven additional fixtures with Forge JIT saved only 0.07% of
+instructions and 0.39% of cycles across both hosts. In synthetic batches
+of 64 divisions with 192-bit dividends and 128-bit divisors, cycles fell
+4.38% on the Forge host and 10.63% on LLVM. The fallback has a cost.
+With 256-bit dividends and 192-bit divisors on LLVM, instructions rose
+3.16% and cycles rose 1.22%.
+
+After the other jobs finished, we ran 12 rounds of Curve Tricrypto2
+on one core with Forge for both host and JIT. Each of the six build
+orders ran twice. Against the previous 128-bit path, instructions fell
+11.20%, cycles fell 9.31% and time fell 9.28%. Against the original
+checked U256 division, cycles fell 5.88% and time fell 5.97%.
+
+## Hashing, modular arithmetic and signed division
+
+One execution per transaction fixture (31 total) reached the KECCAK256
+builtins 30,766 times, including 15,562 inputs of 32 bytes and 15,184
+of 64 bytes. Only three fixtures reached MULMOD (16 calls total), and
+none reached ADDMOD. These counts exclude inline and folded operations.
+The locked ruint already reduces products modulo 2^256 - 1 by adding the
+product halves with end-around carry.
+
+We tried skipping the memory resize and cache refresh on hashes within
+both allocated and paid memory. Across six alternating pairs on six
+fixtures with Forge JIT and both hosts, instructions fell 0.13% but
+cycles rose 0.20%. We dropped the extra check. The CLI enables Alloy's
+global Keccak cache, so repeated inputs can have different costs in
+applications without that feature.
+
+On SnailTracer, sampling the Forge host and JIT attributed 17.27% of
+cycles to i256_div and 10.17% to the SDIV entry point. We kept a signed
+128-bit path for operands whose upper bits match the sign extension.
+Checked division falls back to the original signed implementation on
+zero or overflow, including -2^127 divided by -1.
+
+Across four alternating pairs per fixture with the three-limb DIV
+baseline, SnailTracer cycles fell 8.41–27.76% and Balancer Vault cycles
+fell 2.47–8.99% across the four host/JIT combinations. The geometric
+mean across the seven DeFi fixtures and four combinations fell 1.03%
+for instructions and 0.99% for cycles. SnailTracer is separate. Other
+checks ran concurrently. In a synthetic batch of 64 signed divisions
+with 255-bit dividend magnitudes and 192-bit divisor magnitudes, cycles
+rose 1.89% on the Forge host and fell 1.67% on LLVM with Forge JIT.
+
+After the other jobs finished, eight alternating pairs on a single
+core with Forge for both host and JIT measured 19.323 to 13.963 ms
+per SnailTracer execution and 10.719 to 9.729 µs for Balancer Vault.
+Cycles fell 28.03% and 9.20% respectively.
+
+## Three-limb quotient writeback
+
+The x86-64 Forge host stored the quotient in 64-bit pieces and reloaded
+the first two together with `movups` before copying them to the EVM stack.
+On little-endian targets we now save the divisor and divide in the
+destination word. The fourth limb starts at zero and the division only
+writes the lower three. This removes the final 16-byte reload. The
+assembly and timing are consistent with a store-forwarding stall, but
+sampling alone cannot establish the cause.
+
+We compared the current memory-zeroing baseline, an identical copy and
+the candidate in all six orders on each of two cores, using Forge JIT
+at O2. Changes in median cycles per execution were as follows.
+
+| Fixture | Forge host, CPU 2 | Forge host, CPU 4 | LLVM host, CPU 2 | LLVM host, CPU 4 |
+| --- | ---: | ---: | ---: | ---: |
+| Curve Tricrypto2 | -5.94% | -6.01% | -1.88% | -1.74% |
+| Curve 3pool | -3.91% | -4.03% | -1.59% | -1.46% |
+| Curve StableSwap | -2.61% | -2.58% | +0.27% | +0.09% |
+| Uniswap V2 | -0.10% | +0.22% | +0.59% | +0.21% |
+
+The identical copies differed by at most 0.07% on Tricrypto2. The
+Uniswap V2 control varied by up to 0.60% between copies. We left
+CALLDATALOAD unchanged because earlier Tricrypto2 and Balancer Vault
+samples showed no comparable concentration after a wide load.
+
+## Narrow remainder builtins
+
+Rejected a combined u128 MOD and i128 SMOD fast path. Across one Forge
+O2 execution of each of 31 fixtures, both operands fit in 128 bits for
+24,434 of 24,436 runtime MOD calls and all 601 SMOD calls. BurntPix alone
+accounted for 24,403 MOD calls. The seven DeFi fixtures made just 21 MOD
+calls and one SMOD call, including one of each in Balancer Vault.
+
+With six permutations of the baseline, prototype and identical baseline
+copy, Balancer Vault median cycles changed by +0.49% and -0.23% on two
+cores with the Forge host and +0.13% with the LLVM host. All missed the
+1% reduction target. Both hosts used the Forge JIT. In six alternating
+synthetic runs per variant, unsigned 191/127-bit and 255/192-bit inputs
+increased median cycles by 1.15% and 1.08% on the Forge host and 31.20%
+and 34.62% on the LLVM host, exceeding the 1% fallback budget.
+
 ## Optimization passes
 
 - `early-cse<memssa>`: forwards stack loads across blocks but raises register
