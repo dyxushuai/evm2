@@ -296,6 +296,39 @@ fn prop_i256_ops_exact_across_boundaries_and_random_o0_o2() {
 }
 
 #[test]
+fn prop_i256_constant_shifts_across_limb_boundaries() {
+    let mut xs = boundary_u256s();
+    let mut rng = SplitMix64::new(0x51F7_64C0_FFEE);
+    xs.extend((0..64).map(|_| rng.next_u256()));
+
+    for opt in [OptimizationLevel::None, OptimizationLevel::Default] {
+        for shift in [0usize, 1, 63, 64, 65, 127, 128, 129, 160, 191, 192, 193, 224, 255] {
+            let (shl, _left) = compile_u256_binop("shl_const", opt, |b, x, _| {
+                let k = b.iconst_256(U256::from(shift));
+                b.ishl(x, k)
+            });
+            let (shr, _right) = compile_u256_binop("shr_const", opt, |b, x, _| {
+                let k = b.iconst_256(U256::from(shift));
+                b.ushr(x, k)
+            });
+            let (sar, _signed) = compile_u256_binop("sar_const", opt, |b, x, _| {
+                let k = b.iconst_256(U256::from(shift));
+                b.sshr(x, k)
+            });
+            for &x in &xs {
+                assert_eq!(call_binop(shl, x, U256::ZERO), x << shift, "shl {opt:?} {x} {shift}");
+                assert_eq!(call_binop(shr, x, U256::ZERO), x >> shift, "shr {opt:?} {x} {shift}");
+                assert_eq!(
+                    call_binop(sar, x, U256::ZERO),
+                    ref_sar(x, shift),
+                    "sar {opt:?} {x} {shift}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn prop_i256_const_fast_paths_and_all_icmp_predicates() {
     let mut xs = boundary_u256s();
     let mut rng = SplitMix64::new(0xABCD_1234_5678_9EF0);

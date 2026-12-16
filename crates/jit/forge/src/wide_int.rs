@@ -844,7 +844,7 @@ impl EvmForgeBuilder<'_> {
             let bs = self.ir_iconst(IrType::I64, bit_shift as i64);
             let inv = self.ir_iconst(IrType::I64, (64 - bit_shift) as i64);
             b[0] = self.ir_binary(BinaryOp::Ishl, a[0], bs);
-            for i in 1..4 {
+            for i in 1..(4 - limb_shift) {
                 let main = self.ir_binary(BinaryOp::Ishl, a[i], bs);
                 let carry = self.ir_binary(BinaryOp::Ushr, a[i - 1], inv);
                 b[i] = self.ir_binary(BinaryOp::Bor, main, carry);
@@ -879,7 +879,7 @@ impl EvmForgeBuilder<'_> {
         } else {
             let bs = self.ir_iconst(IrType::I64, bit_shift as i64);
             let inv = self.ir_iconst(IrType::I64, (64 - bit_shift) as i64);
-            for i in 0..3 {
+            for i in limb_shift..3 {
                 let main = self.ir_binary(BinaryOp::Ushr, a[i], bs);
                 let carry = self.ir_binary(BinaryOp::Ishl, a[i + 1], inv);
                 b[i] = self.ir_binary(BinaryOp::Bor, main, carry);
