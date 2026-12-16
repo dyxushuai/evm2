@@ -244,9 +244,11 @@ impl GasParams {
     #[inline]
     pub const fn memory_cost(&self, len: usize) -> u64 {
         let len = len as u64;
-        self.get(GasId::MemoryLinearCost)
-            .saturating_mul(len)
-            .saturating_add(len.saturating_mul(len) / self.get(GasId::MemoryQuadraticReduction))
+        let square = len.saturating_mul(len);
+        let reduction = self.get(GasId::MemoryQuadraticReduction);
+        // Avoid a variable division on the standard schedule.
+        let quadratic = if reduction == 512 { square >> 9 } else { square / reduction };
+        self.get(GasId::MemoryLinearCost).saturating_mul(len).saturating_add(quadratic)
     }
 
     /// Calculates dynamic `EXP` gas.
@@ -631,6 +633,31 @@ mod tests {
         params[GasId::MemoryQuadraticReduction] = 1024;
         assert_eq!(params[GasId::MemoryLinearCost], 7);
         assert_eq!(params[GasId::MemoryQuadraticReduction], 1024);
+    }
+
+    #[test]
+    fn memory_cost_matches_saturating_formula() {
+        let mut params = *gas_params(SpecId::FRONTIER);
+        let limit = u32::MAX as usize;
+        for linear in [0, 3, u32::MAX] {
+            params[GasId::MemoryLinearCost] = linear;
+            for reduction in [1, 511, 512, 513, 1024, u32::MAX] {
+                params[GasId::MemoryQuadraticReduction] = reduction;
+                for words in [0, 1, 22, 23, 512, limit, limit.saturating_add(1), usize::MAX] {
+                    let n = words as u64;
+                    let expected = u64::from(linear)
+                        .saturating_mul(n)
+                        .saturating_add(n.saturating_mul(n) / u64::from(reduction));
+                    assert_eq!(params.memory_cost(words), expected, "{linear} {reduction} {words}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "attempt to divide by zero")]
+    fn memory_cost_rejects_zero_reduction_even_for_empty_memory() {
+        GasParams::empty().memory_cost(0);
     }
 
     #[test]
